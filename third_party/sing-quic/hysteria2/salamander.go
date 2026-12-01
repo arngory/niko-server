@@ -74,6 +74,41 @@ var salamanderBuf = sync.Pool{New: func() any { b := make([]byte, 2048); return 
 
 const ObfsTypeSalamander = "salamander"
 
+type SalamanderCodec struct {
+	password []byte
+}
+
+func NewSalamanderCodec(password []byte) *SalamanderCodec {
+	return &SalamanderCodec{password: password[:len(password):len(password)]}
+}
+
+func (c *SalamanderCodec) Encode(b []byte, write func(datagram []byte) error) error {
+	buffer := buf.NewSize(salamanderSaltLen + len(b))
+	defer buffer.Release()
+	salt := buffer.WriteRandom(salamanderSaltLen)
+	key := salamanderKey(c.password, salt)
+	SalamanderXOR(buffer.Extend(len(b)), b, &key, 0)
+	return write(buffer.Bytes())
+}
+
+func (c *SalamanderCodec) Decode(b []byte, _ net.Addr) ([]byte, bool) {
+	if len(b) <= salamanderSaltLen {
+		return nil, false
+	}
+	key := salamanderKey(c.password, b[:salamanderSaltLen])
+	data := b[salamanderSaltLen:]
+	SalamanderXOR(data, data, &key, 0)
+	return data, true
+}
+
+// salamanderXOR is upstream's (6fa4bb8), on SalamanderXOR (neko): its
+// subtle.XORBytes over each 32 bytes of the key took about 5 times as long
+// on a full packet. It returns where the key stream goes on.
+func salamanderXOR(dst, src []byte, key *[blake2b.Size256]byte, keyOffset int) int {
+	SalamanderXOR(dst, src, key, keyOffset)
+	return (keyOffset + len(src)) % blake2b.Size256
+}
+
 type SalamanderPacketConn struct {
 	net.PacketConn
 	password []byte
@@ -112,7 +147,7 @@ func (s *SalamanderPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err err
 		return
 	}
 	if n <= salamanderSaltLen {
-		return copy(p, b[:n]), addr, nil
+		return 0, addr, nil
 	}
 	key := salamanderKey(s.password, b[:salamanderSaltLen])
 	n = min(n-salamanderSaltLen, len(p))
@@ -123,8 +158,7 @@ func (s *SalamanderPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err err
 func (s *SalamanderPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	buffer := buf.NewSize(len(p) + salamanderSaltLen)
 	defer buffer.Release()
-	buffer.WriteRandom(salamanderSaltLen)
-	key := salamanderKey(s.password, buffer.Bytes())
+	key := salamanderKey(s.password, buffer.WriteRandom(salamanderSaltLen))
 	SalamanderXOR(buffer.Extend(len(p)), p, &key, 0)
 	_, err = s.PacketConn.WriteTo(buffer.Bytes(), addr)
 	if err != nil {
@@ -142,28 +176,14 @@ type VectorisedSalamanderPacketConn struct {
 	writer N.VectorisedPacketWriter
 }
 
-func (s *VectorisedSalamanderPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	buffer := buf.NewSize(salamanderSaltLen)
-	buffer.WriteRandom(salamanderSaltLen)
-	key := salamanderKey(s.password, buffer.Bytes())
-	SalamanderXOR(p, p, &key, 0)
-	err = s.writer.WriteVectorisedPacket([]*buf.Buffer{buffer, buf.As(p)}, M.SocksaddrFromNet(addr))
-	if err != nil {
-		return
-	}
-	return len(p), nil
-}
-
 func (s *VectorisedSalamanderPacketConn) WriteVectorisedPacket(buffers []*buf.Buffer, destination M.Socksaddr) error {
 	header := buf.NewSize(salamanderSaltLen)
-	defer header.Release()
 	header.WriteRandom(salamanderSaltLen)
 	key := salamanderKey(s.password, header.Bytes())
-	var index int
+	var keyOffset int
 	for _, buffer := range buffers {
 		content := buffer.Bytes()
-		SalamanderXOR(content, content, &key, index)
-		index += len(content)
+		keyOffset = salamanderXOR(content, content, &key, keyOffset)
 	}
 	return s.writer.WriteVectorisedPacket(append([]*buf.Buffer{header}, buffers...), destination)
 }
@@ -174,20 +194,9 @@ type SalamanderConn struct {
 }
 
 func NewSalamanderClientConn(conn net.Conn, password []byte) net.Conn {
-	writer, isVectorised := bufio.CreateVectorisedWriter(conn)
-	if isVectorised {
-		return &VectorisedSalamanderConn{
-			SalamanderConn: SalamanderConn{
-				Conn:     conn,
-				password: password[:len(password):len(password)],
-			},
-			writer: writer,
-		}
-	} else {
-		return &SalamanderConn{
-			Conn:     conn,
-			password: password[:len(password):len(password)],
-		}
+	return &SalamanderConn{
+		Conn:     conn,
+		password: password[:len(password):len(password)],
 	}
 }
 
@@ -197,20 +206,18 @@ func (s *SalamanderConn) Read(p []byte) (n int, err error) {
 		return
 	}
 	if n <= salamanderSaltLen {
-		return
+		return 0, nil
 	}
 	key := salamanderKey(s.password, p[:salamanderSaltLen])
-	// In place, then moved over the salt: XORBytes takes no shifted overlap.
-	SalamanderXOR(p[salamanderSaltLen:n], p[salamanderSaltLen:n], &key, 0)
-	copy(p, p[salamanderSaltLen:n])
+	data := p[:copy(p, p[salamanderSaltLen:n])]
+	SalamanderXOR(data, data, &key, 0)
 	return n - salamanderSaltLen, nil
 }
 
 func (s *SalamanderConn) Write(p []byte) (n int, err error) {
 	buffer := buf.NewSize(len(p) + salamanderSaltLen)
 	defer buffer.Release()
-	buffer.WriteRandom(salamanderSaltLen)
-	key := salamanderKey(s.password, buffer.Bytes())
+	key := salamanderKey(s.password, buffer.WriteRandom(salamanderSaltLen))
 	SalamanderXOR(buffer.Extend(len(p)), p, &key, 0)
 	_, err = s.Conn.Write(buffer.Bytes())
 	if err != nil {
@@ -221,22 +228,4 @@ func (s *SalamanderConn) Write(p []byte) (n int, err error) {
 
 func (s *SalamanderConn) Upstream() any {
 	return s.Conn
-}
-
-type VectorisedSalamanderConn struct {
-	SalamanderConn
-	writer N.VectorisedWriter
-}
-
-func (s *VectorisedSalamanderConn) Write(p []byte) (n int, err error) {
-	buffer := buf.NewSize(salamanderSaltLen)
-	defer buffer.Release()
-	buffer.WriteRandom(salamanderSaltLen)
-	key := salamanderKey(s.password, buffer.Bytes())
-	SalamanderXOR(p, p, &key, 0)
-	_, err = bufio.WriteVectorised(s.writer, [][]byte{buffer.Bytes(), p})
-	if err != nil {
-		return
-	}
-	return len(p), nil
 }
