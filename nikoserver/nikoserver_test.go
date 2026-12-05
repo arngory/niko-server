@@ -118,11 +118,11 @@ func startNodeWith(t *testing.T, kind, zone string, options map[string]any, prob
 
 // frontZones are the front's zones of a node's backend: its zone, and the
 // spare zones of a dnstt backend (options "zones"), all to the same backend.
-func frontZones(zone string, options map[string]any, probeKeyFile string) []map[string]any {
-	zones := []map[string]any{{"zone": zone, "backend": "dns", "probe": probeKeyFile != "", "ns": nsFor(probeKeyFile)}}
+func frontZones(zone string, options map[string]any, probeKeyFile string, ns []string) []map[string]any {
+	zones := []map[string]any{{"zone": zone, "backend": "dns", "probe": probeKeyFile != "", "ns": ns}}
 	if spare, ok := options["zones"].([]string); ok && options["zone"] != nil {
 		for _, z := range spare {
-			zones = append(zones, map[string]any{"zone": z, "backend": "dns", "probe": probeKeyFile != "", "ns": nsFor(probeKeyFile)})
+			zones = append(zones, map[string]any{"zone": z, "backend": "dns", "probe": probeKeyFile != "", "ns": ns})
 		}
 	}
 	return zones
@@ -148,7 +148,14 @@ func startNodeFull(t *testing.T, kind, zone string, options map[string]any, prob
 	}
 	writeJSON(t, backendPath, backend)
 	frontPath := filepath.Join(dir, "front.json")
-	dnsFront := map[string]any{"listen": []string{resolver}, "zones": frontZones(zone, options, probeKeyFile),
+	ns := nsFor(probeKeyFile)
+	if kind == "masterdns" {
+		// raycontrol renders a masterdns zone delegated, its apex the
+		// front's (arngory/raycontrol#177): the client gets the front's
+		// AA on the backend's answers and the zone's SOA on its NODATA.
+		ns = []string{"ns1.example.com"}
+	}
+	dnsFront := map[string]any{"listen": []string{resolver}, "zones": frontZones(zone, options, probeKeyFile, ns),
 		"probe_key_file": probeKeyFile}
 	if frontStats != "" {
 		dnsFront["stats_socket"] = frontStats

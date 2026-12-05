@@ -15,8 +15,9 @@ import (
 // authoritative server does. Some resolvers gave SERVFAIL for a delegated
 // zone whose apex had neither (raycontrol docs/research/dns-resolvers.md). The
 // answers are built as dnstt builds its own: QR and AA, the question as
-// asked, an OPT of 4096 when the query had one. Only for dnstt zones:
-// masterdns answers otherwise.
+// asked, an OPT of 4096 when the query had one. raycontrol sets it for
+// dnstt, slipstream and (arngory/raycontrol#177) masterdns zones; the
+// backends' answers get AA at the front (authoritative).
 const (
 	apexType     = 6 // SOA
 	apexNS       = 2

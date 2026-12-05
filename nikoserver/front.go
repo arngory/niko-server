@@ -404,6 +404,7 @@ func (f *dnsFront) answer(client, local netip.AddrPort, payload []byte) {
 		f.log.Debugf("an answer to %s no query waits for: dropped", client)
 		return
 	}
+	authoritative(payload)
 	if e.tagged {
 		// The copies that wait for this answer get it too, as their own.
 		for _, w := range f.share.answered(e.field, payload) {
@@ -447,6 +448,24 @@ func (f *dnsFront) answer(client, local netip.AddrPort, payload []byte) {
 	f.stats.answers.Add(1)
 	if cut {
 		f.stats.truncated.Add(1)
+	}
+}
+
+// authoritative makes a backend's answer the zone authority's, in place:
+// AA set and RA clear (the header's bytes 2 and 3), its ID, QR, opcode, RD,
+// TC, CD, RCODE and the rest as the backend gave them. The front is the
+// authority of every zone it routes. dnstt and the slipstream server answer
+// so already (but dnstt's FORMERR and BADVERS, which it sends before it
+// reads the name); MasterDnsVPN answers everything with RA and without AA,
+// which resolvers that check (Cloudflare, Quad9, CZ.NIC) turned into
+// SERVFAIL (EDE 22), and its NODATA got no SOA (apexZone.negative wants AA).
+// Its clients, dnstt's and slipstream's read QR and RCODE alone, and no seal
+// covers the header: dnsseal-v1 seals the TXT data, mdseal-v1 the TXT data
+// bound to the question.
+func authoritative(answer []byte) {
+	if len(answer) >= 4 {
+		answer[2] |= 0x04
+		answer[3] &^= 0x80
 	}
 }
 
