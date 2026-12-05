@@ -487,8 +487,11 @@ func TestHysteriaFlightUnackedStaysCounted(t *testing.T) {
 	share := int64(4<<20) / hyMemShares
 	node := hy2MasqNode(t, ctx, nil, mem, "u1", "password-one")
 	from, _ := sinkTarget(t, true)
-	// 50 MB/s over 50 ms: 2.5 MB in flight, past the floor and the share.
-	first, err := dialRawHy2(t, ctx, node.server, []tls.CurveID{tls.X25519MLKEM768}, 50*time.Millisecond)
+	// 50 MB/s over 200 ms: 10 MB in flight, past the floor and the share.
+	// What is in flight is the rate the sender reaches times the RTT: with
+	// -race on a loaded host it is far below 50 MB/s, and over 50 ms its
+	// flight stayed at half the share however long the test waited.
+	first, err := dialRawHy2(t, ctx, node.server, []tls.CurveID{tls.X25519MLKEM768}, 200*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
