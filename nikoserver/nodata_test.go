@@ -220,3 +220,119 @@ func TestApexNegative(t *testing.T) {
 		t.Error("an SOA that fits exactly left out")
 	}
 }
+
+// masterdnsRound sends q to a front whose zone m.example.com (delegated to
+// ns.example.net) has be for its backend, has be answer what answer makes
+// of the query it got, and returns that answer and the one the client got.
+func masterdnsRound(t *testing.T, q []byte, answer func(query []byte, questionEnd int) []byte) (sent, got []byte) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	dir := t.TempDir()
+	ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: filepath.Join(dir, "mdns.sock"), Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := udp.LocalAddr().(*net.UDPAddr).Port
+	udp.Close()
+	c := &FrontConfig{Schema: 1, Role: "front", DNS: &FrontDNS{Listen: []string{fmt.Sprintf("127.0.0.1:%d", port)},
+		Zones: []DNSZone{{Zone: "m.example.com", Backend: "mdns", NS: []string{"ns.example.net"}}}},
+		Backends: map[string]BackendRef{"mdns": {Socket: filepath.Join(dir, "mdns.sock"), Mode: "packet", UID: os.Getuid()}}}
+	if errs := c.validate(); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	go RunFront(ctx, c, NewLogger("warn", io.Discard))
+	be, err := ln.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer be.Close()
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	buf := make([]byte, 70000)
+	for i := 0; ; i++ {
+		conn.Write(q)
+		be.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		n, err := be.Read(buf)
+		if err == nil {
+			client, local, query, err := decodePacket(buf[:n])
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, end, _ := queryName(query)
+			sent = answer(query, end)
+			be.Write(encodePacket(nil, client, local, sent))
+			break
+		}
+		if i == 30 {
+			t.Fatal("the backend got nothing")
+		}
+	}
+	if got = readFor(conn, 2*time.Second); got == nil {
+		t.Fatal("no answer")
+	}
+	return sent, got
+}
+
+// mdnsFlags are the header flags MasterDnsVPN answers with (its
+// buildResponseFlags): QR and RD as asked, RA, AA clear.
+func mdnsFlags(query []byte, rcode byte) (byte, byte) {
+	return 0x80 | query[2]&0x01, 0x80 | rcode
+}
+
+// A backend's answer goes out as the zone's authority's (neko): AA set, RA
+// clear, all else as the backend gave it. MasterDnsVPN answers every query
+// with RA and without AA, and resolvers that check (Cloudflare, Quad9,
+// CZ.NIC) gave SERVFAIL (EDE 22) for the zone; nor did its NODATA get the
+// zone's SOA, which only an answer with AA gets.
+func TestBackendAnswerAuthoritative(t *testing.T) {
+	// A NODATA: authoritative, and with the zone's SOA.
+	sent, got := masterdnsRound(t, ednsQuery(7, "abc.M.example.com", 16), func(query []byte, end int) []byte {
+		a := append([]byte(nil), query[:end]...)
+		a[2], a[3] = mdnsFlags(query, 0)
+		return append(a, 0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0)
+	})
+	if got[2]&0x04 == 0 || got[3]&0x80 != 0 || got[2]&0x02 != 0 {
+		t.Fatalf("NODATA flags %02x %02x: want AA, no RA, no TC", got[2], got[3])
+	}
+	if !bytes.Equal(got[:2], sent[:2]) || got[2]&^0x04 != sent[2] || got[3]&0x0f != sent[3]&0x0f {
+		t.Fatalf("ID, QR, opcode, RD or RCODE changed: %x, the backend's %x", got[:4], sent[:4])
+	}
+	negativeSOA(t, got, "m.example.com")
+
+	// An answer with data: byte for byte the backend's but AA and RA.
+	sent, got = masterdnsRound(t, ednsQuery(8, "def.m.example.com", 16), func(query []byte, end int) []byte {
+		a := append([]byte(nil), query[:end]...)
+		a[2], a[3] = mdnsFlags(query, 0)
+		binary.BigEndian.PutUint16(a[6:8], 1)
+		a = append(a, 0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 0, 0, 6, 5, 'h', 'e', 'l', 'l', 'o')
+		return append(a, 0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0)
+	})
+	want := append([]byte(nil), sent...)
+	want[2] |= 0x04
+	want[3] &^= 0x80
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %x\nwant %x (the backend's %x)", got, want, sent)
+	}
+
+	// An error keeps its RCODE and gains AA alone.
+	sent, got = masterdnsRound(t, dnsQuery(9, "ghi.m.example.com", 16), func(query []byte, end int) []byte {
+		a := append([]byte(nil), query[:end]...)
+		a[2], a[3] = mdnsFlags(query, 2) // SERVFAIL
+		return a
+	})
+	want = append([]byte(nil), sent...)
+	want[2] |= 0x04
+	want[3] &^= 0x80
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %x\nwant %x", got, want)
+	}
+}

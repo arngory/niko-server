@@ -281,8 +281,6 @@ func CreatePacketTransport(conn net.PacketConn, remoteAddr net.Addr, quicConnPtr
 type ListenOptions struct {
 	DisableVersionNegotiationPackets bool
 	StatelessReset                   bool
-	PacketCodec                      quic.PacketCodec
-	PacketInterceptor                func(b []byte, addr net.Addr) bool
 	// ConnectionIDGenerator makes the server's connection IDs (neko: IDs
 	// that carry a label the UDP front routes by); nil: quic-go's random
 	// ones. A TLS config that brings its own listener refuses one.
@@ -316,13 +314,8 @@ func ListenWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicConfig
 	if err != nil {
 		return nil, err
 	}
-	transport := quic.Transport{
-		Conn:                             conn,
-		DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
-		PacketCodec:                      options.PacketCodec,
-		PacketInterceptor:                options.PacketInterceptor,
-		ConnectionIDGenerator:            options.ConnectionIDGenerator,
-	}
+	transport := quic.Transport{Conn: conn, DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
+		ConnectionIDGenerator: options.ConnectionIDGenerator}
 	transport.SetSingleUse(true)
 	if options.StatelessResetKey != nil {
 		transport.StatelessResetKey = options.StatelessResetKey
@@ -359,13 +352,8 @@ func ListenEarlyWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicC
 	if err != nil {
 		return nil, err
 	}
-	transport := quic.Transport{
-		Conn:                             conn,
-		DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
-		PacketCodec:                      options.PacketCodec,
-		PacketInterceptor:                options.PacketInterceptor,
-		ConnectionIDGenerator:            options.ConnectionIDGenerator,
-	}
+	transport := quic.Transport{Conn: conn, DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
+		ConnectionIDGenerator: options.ConnectionIDGenerator}
 	transport.SetSingleUse(true)
 	if options.StatelessResetKey != nil {
 		transport.StatelessResetKey = options.StatelessResetKey

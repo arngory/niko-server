@@ -43,16 +43,26 @@ func (p *Pacer) Budget(now monotime.Time) congestion.ByteCount {
 	if p.lastSentTime.IsZero() {
 		return p.maxBurstSize()
 	}
-	budget := p.budgetAtLastSent + (p.getBandwidth()*congestion.ByteCount(now.Sub(p.lastSentTime).Nanoseconds()))/1e9
-	if budget < 0 { // protect against overflows
-		budget = congestion.ByteCount(1<<62 - 1)
+	// neko: in 128 bits. Bytes per second times nanoseconds overflowed 64
+	// after 147 s idle at 500 Mbit/s into any value, and the guard caught
+	// only negative ones: one below a packet left the connection without
+	// budget while TimeUntilSend said it could send.
+	delta := now.Sub(p.lastSentTime)
+	if delta <= 0 {
+		return Min(p.maxBurstSize(), p.budgetAtLastSent)
 	}
-	return Min(p.maxBurstSize(), budget)
+	added := congestion.ByteCount(mulDiv(uint64(p.getBandwidth()), uint64(delta), 1e9))
+	maxBurst := p.maxBurstSize()
+	if added >= maxBurst {
+		return maxBurst
+	}
+	return Min(maxBurst, p.budgetAtLastSent+added)
 }
 
 func (p *Pacer) maxBurstSize() congestion.ByteCount {
 	return Max(
-		congestion.ByteCount((congestion.MinPacingDelay+time.Millisecond).Nanoseconds())*p.getBandwidth()/1e9,
+		// neko: in 128 bits, as Budget
+		congestion.ByteCount(mulDiv(uint64(congestion.MinPacingDelay+time.Millisecond), uint64(p.getBandwidth()), 1e9)),
 		maxBurstPackets*p.maxDatagramSize,
 	)
 }

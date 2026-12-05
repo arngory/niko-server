@@ -263,7 +263,8 @@ func udpRound(addr *net.UDPAddr, hello [][]byte) bool {
 	return true
 }
 
-// dnsRound: queries for names in the zone, each answered (echoed).
+// dnsRound: queries for names in the zone, each answered (echoed, with
+// the front's AA and without RA).
 func dnsRound(addr *net.UDPAddr) bool {
 	c, err := net.DialUDP("udp", nil, addr)
 	if err != nil {
@@ -283,7 +284,12 @@ func dnsRound(addr *net.UDPAddr) bool {
 		q = append(q, 1, 't', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 16, 0, 1)
 		c.Write(q)
 		n, err := c.Read(b)
-		if err != nil || !bytes.Equal(b[:n], q) {
+		// The echo comes back as the zone authority's: the front sets AA
+		// and clears RA on every backend answer (v0.19.5), the rest as sent.
+		want := bytes.Clone(q)
+		want[2] |= 0x04
+		want[3] &^= 0x80
+		if err != nil || !bytes.Equal(b[:n], want) {
 			return false
 		}
 	}

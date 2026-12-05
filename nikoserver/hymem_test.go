@@ -132,9 +132,14 @@ func (r *rawHy2) auth(t *testing.T, password string, rx int) int {
 
 // tryAuth is auth that may fail: a connection closed at once.
 func (r *rawHy2) tryAuth(password string, rx int) (int, error) {
+	return r.tryAuthRx(password, strconv.Itoa(rx))
+}
+
+// tryAuthRx is tryAuth with Hysteria-CC-RX as given, any uint64.
+func (r *rawHy2) tryAuthRx(password, rx string) (int, error) {
 	req, _ := http.NewRequest(http.MethodPost, "https://hysteria/auth", nil)
 	req.Header.Set("Hysteria-Auth", password)
-	req.Header.Set("Hysteria-CC-RX", strconv.Itoa(rx))
+	req.Header.Set("Hysteria-CC-RX", rx)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	resp, err := r.h3.RoundTrip(req.WithContext(ctx))
@@ -487,8 +492,11 @@ func TestHysteriaFlightUnackedStaysCounted(t *testing.T) {
 	share := int64(4<<20) / hyMemShares
 	node := hy2MasqNode(t, ctx, nil, mem, "u1", "password-one")
 	from, _ := sinkTarget(t, true)
-	// 50 MB/s over 50 ms: 2.5 MB in flight, past the floor and the share.
-	first, err := dialRawHy2(t, ctx, node.server, []tls.CurveID{tls.X25519MLKEM768}, 50*time.Millisecond)
+	// 50 MB/s over 200 ms: 10 MB in flight, past the floor and the share.
+	// What is in flight is the rate the sender reaches times the RTT: with
+	// -race on a loaded host it is far below 50 MB/s, and over 50 ms its
+	// flight stayed at half the share however long the test waited.
+	first, err := dialRawHy2(t, ctx, node.server, []tls.CurveID{tls.X25519MLKEM768}, 200*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}

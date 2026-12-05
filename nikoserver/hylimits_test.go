@@ -710,6 +710,55 @@ func TestHyLimitsCeilingWalk(t *testing.T) {
 	}
 }
 
+// A session silent for minutes, which the backend keeps up to udpIdle (6
+// minutes from v0.19.5, 2 before), holds a place but no pairs past
+// conntrack's times, and gives way to a new session as one quiet 10 s
+// does: quiet 5 min first, then 3 min; with none quiet left the next is
+// refused.
+func TestHyLimitsQuietForMinutesGivesWay(t *testing.T) {
+	l, c := fakeHyLimits()
+	ended := map[*udpSlot]error{}
+	var slots []*udpSlot
+	for i := range 256 {
+		var s *udpSlot
+		s, _, _ = l.udpTake("u7", udpID{number: uint32(i)}, func(err error) { ended[s] = err })
+		if s == nil {
+			t.Fatalf("session %d refused", i)
+		}
+		slots = append(slots, s)
+	}
+	refillDest(l, "u7")
+	if !l.reach(slots[0], destOf(1)) {
+		t.Fatal("the first pair refused")
+	}
+	c.t = c.t.Add(5 * time.Minute)
+	for i, s := range slots {
+		switch i {
+		case 0: // silent since its pair, 5 min
+		case 1:
+			s.touch(monoAt(c.t.Add(-3 * time.Minute)))
+		default:
+			s.touch(monoAt(c.t))
+		}
+	}
+	refillDest(l, "u7")
+	if !l.reach(slots[2], destOf(2)) {
+		t.Fatal("a new pair refused")
+	}
+	if pairs, _ := l.pairsOf("u7"); pairs != 1 {
+		t.Fatalf("pairs %d: the quiet session's pair still counted", pairs)
+	}
+	if s, kind, _ := l.udpTake("u7", udpID{number: 300}, func(error) {}); s == nil || kind != "" || !errors.Is(ended[slots[0]], errEvicted) {
+		t.Fatalf("the session quiet 5 min did not give way: %q %v", kind, ended)
+	}
+	if s, _, _ := l.udpTake("u7", udpID{number: 301}, func(error) {}); s == nil || !errors.Is(ended[slots[1]], errEvicted) {
+		t.Fatalf("the session quiet 3 min did not give way: %v", ended)
+	}
+	if s, kind, _ := l.udpTake("u7", udpID{number: 302}, func(error) {}); s != nil || kind != refusedUDP || len(ended) != 2 {
+		t.Fatalf("none quiet: %v %q, ended %d", s != nil, kind, len(ended))
+	}
+}
+
 // A new session past a user's 256 takes the place of the quietest one,
 // silent 10 s both ways; with none quiet it is refused, and the refusal,
 // which the client repeats with every datagram, counts once for the

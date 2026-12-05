@@ -1,6 +1,8 @@
 package congestion
 
 import (
+	"math"
+	"math/bits"
 	"time"
 
 	"github.com/sagernet/quic-go/congestion"
@@ -44,16 +46,27 @@ func (p *pacer) Budget(now monotime.Time) congestion.ByteCount {
 	if p.lastSentTime.IsZero() {
 		return p.maxBurstSize()
 	}
-	budget := p.budgetAtLastSent + (p.getBandwidth()*congestion.ByteCount(now.Sub(p.lastSentTime).Nanoseconds()))/1e9
-	if budget < 0 { // protect against overflows
-		budget = congestion.ByteCount(1<<62 - 1)
+	// neko: in 128 bits, as congestion_meta2's pacer. Bytes per second
+	// times nanoseconds since the last send overflowed 64 bits after
+	// 2^63/rate ns idle (147 s at 500 Mbit/s) into any value, and the guard
+	// caught only negative ones: one below a packet left the connection
+	// without budget while TimeUntilSend said it could send.
+	delta := now.Sub(p.lastSentTime)
+	if delta <= 0 {
+		return minByteCount(p.maxBurstSize(), p.budgetAtLastSent)
 	}
-	return minByteCount(p.maxBurstSize(), budget)
+	added := congestion.ByteCount(mulDiv(uint64(p.getBandwidth()), uint64(delta), 1e9))
+	maxBurst := p.maxBurstSize()
+	if added >= maxBurst {
+		return maxBurst
+	}
+	return minByteCount(maxBurst, p.budgetAtLastSent+added)
 }
 
 func (p *pacer) maxBurstSize() congestion.ByteCount {
 	return maxByteCount(
-		congestion.ByteCount((maxBurstPacingDelayMultiplier*minPacingDelay).Nanoseconds())*p.getBandwidth()/1e9,
+		// neko: in 128 bits, as Budget
+		congestion.ByteCount(mulDiv(uint64(maxBurstPacingDelayMultiplier*minPacingDelay), uint64(p.getBandwidth()), 1e9)),
 		maxBurstPackets*p.maxDatagramSize,
 	)
 }
@@ -78,6 +91,17 @@ func (p *pacer) TimeUntilSend() monotime.Time {
 
 func (p *pacer) SetMaxDatagramSize(s congestion.ByteCount) {
 	p.maxDatagramSize = s
+}
+
+// mulDiv returns a*b/c without overflowing in between, at most
+// math.MaxInt64 (neko, a copy of congestion_meta2's).
+func mulDiv(a, b, c uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	if hi >= c {
+		return math.MaxInt64
+	}
+	q, _ := bits.Div64(hi, lo, c)
+	return min(q, math.MaxInt64)
 }
 
 func maxByteCount(a, b congestion.ByteCount) congestion.ByteCount {

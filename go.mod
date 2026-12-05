@@ -1,17 +1,15 @@
 module github.com/arngory/niko-server
 
-go 1.26.0
-
-toolchain go1.27.4
+go 1.27.4
 
 require (
 	github.com/Arceliar/ironwood v0.0.0-20261023231900-0712eccbb962
 	github.com/quic-go/quic-go v0.64.1
 	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
-	github.com/sagernet/quic-go v0.61.0-sing-box-mod.15
-	github.com/sagernet/sing v0.9.7-0.20261127131305-db09250ecaed
+	github.com/sagernet/quic-go v0.61.0-sing-box-mod.16
+	github.com/sagernet/sing v0.9.7-0.20261130041537-fdbcdfd4788f
 	github.com/sagernet/sing-box v1.14.4
-	github.com/sagernet/sing-quic v0.7.2-0.20261126024618-6fa4bb84d0bd
+	github.com/sagernet/sing-quic v0.7.2-0.20261130061349-ffca1ff8aeb0
 	github.com/xtaci/kcp-go/v5 v5.6.8
 	github.com/xtaci/smux v1.5.24
 	github.com/yggdrasil-network/yggdrasil-go v0.5.14
@@ -23,20 +21,16 @@ require (
 )
 
 require (
-	github.com/Arceliar/phony v0.0.0-20220903101357-530938a4b13d // indirect
-	github.com/bits-and-blooms/bitset v1.26.0 // indirect
-	github.com/bits-and-blooms/bloom/v3 v3.7.1 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
-	github.com/gologme/log v1.3.0 // indirect
-)
-
-require (
 	filippo.io/edwards25519 v1.2.0 // indirect
+	github.com/Arceliar/phony v0.0.0-20220903101357-530938a4b13d // indirect
 	github.com/BurntSushi/toml v1.4.1-0.20240526193622-a339e1f7089c // indirect
 	github.com/andybalholm/brotli v1.2.8 // indirect
+	github.com/bits-and-blooms/bitset v1.26.0 // indirect
+	github.com/bits-and-blooms/bloom/v3 v3.7.1 // indirect
 	github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6 // indirect
 	github.com/caddyserver/zerossl v0.1.5 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
+	github.com/coder/websocket v1.8.15 // indirect
 	github.com/database64128/netx-go v0.1.1 // indirect
 	github.com/database64128/tfo-go/v2 v2.4.2 // indirect
 	github.com/florianl/go-nfqueue/v2 v2.1.0 // indirect
@@ -44,6 +38,7 @@ require (
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	github.com/gologme/log v1.3.0 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/gopacket v1.1.19 // indirect
@@ -71,7 +66,7 @@ require (
 	github.com/sagernet/fswatch v0.1.2 // indirect
 	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077 // indirect
 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b // indirect
-	github.com/sagernet/sing-tun v0.9.7-0.20261126024553-adc31e26d330 // indirect
+	github.com/sagernet/sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de // indirect
 	github.com/sagernet/sing-usbip v0.0.0-20260817040617-28bd42667eca // indirect
 	github.com/templexxx/cpu v0.1.0 // indirect
 	github.com/templexxx/xorsimd v0.4.2 // indirect
@@ -90,13 +85,13 @@ require (
 	golang.org/x/tools v0.51.0 // indirect
 )
 
-// sing-box from the fork's niko line at bef9f7f: upstream v1.14.6 with the
-// client's changes, the core Niko 1.69.1 builds with; masterdnsvpn from the
-// same commit. sing-box v1.14.6 asks for sing-quic 6fa4bb8, which the copy in
-// third_party/sing-quic is on (docs/SPEC.md §5).
-replace github.com/sagernet/sing-box => github.com/arngory/sing-box v1.14.5-0.20261201134420-bef9f7fc4ab1
+// sing-box from the fork's niko line at c850435: upstream v1.14.7 with the
+// client's changes, the core the Niko client's main builds with; masterdnsvpn
+// from the same commit. sing-box v1.14.7 asks for sing-quic ffca1ff, which the
+// copy in third_party/sing-quic is on (docs/SPEC.md §5).
+replace github.com/sagernet/sing-box => github.com/arngory/sing-box v1.14.5-0.20261205092405-c8504355f397
 
-replace masterdnsvpn-go => github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261201134420-bef9f7fc4ab1
+replace masterdnsvpn-go => github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261205092405-c8504355f397
 
 replace github.com/yggdrasil-network/yggdrasil-go => github.com/arngory/yggdrasil-go v0.5.16-0.20261122152123-0868f924c764
 

@@ -1,7 +1,8 @@
 name: Release
 
-# vX.Y.Z: the end-to-end test, then niko-server-linux-{amd64,arm64} and
-# SHA256SUMS on a GitHub release. raycontrol pins the tag and the hashes
+# vX.Y.Z: the end-to-end test, then niko-server-linux-{amd64,arm64},
+# SHA256SUMS and, with the secret MINISIGN_SECRET_KEY, SHA256SUMS.minisig on
+# a GitHub release. raycontrol pins the tag and the hashes
 # (deploy/versions.env, scripts/niko-server.sh).
 on:
   push:
@@ -15,13 +16,17 @@ on:
 permissions:
   contents: read
 
+# The release is built with the Go of go.mod's go line, as CI tests it (ci.yml).
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -56,10 +61,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -74,6 +79,55 @@ jobs:
               -o dist/niko-server-linux-$arch ./cmd/niko-server
           done
           cd dist && sha256sum niko-server-* > SHA256SUMS && cat SHA256SUMS
+      # SHA256SUMS.minisig beside SHA256SUMS, signed with MINISIGN_SECRET_KEY,
+      # whose public half .github/minisign.pub pins (raycontrol can check
+      # it in scripts/niko-server.sh). Without the secret the release goes
+      # out unsigned, as before it had one, with a notice saying so; with
+      # it, a key that is not the pinned one, or no pin, stops the release.
+      - name: Sign
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::notice::MINISIGN_SECRET_KEY is not set: $TAG is released without SHA256SUMS.minisig"
+            exit 0
+          fi
+          pinned=$(sed -n 2p .github/minisign.pub 2> /dev/null || true)
+          if [[ ! "$pinned" =~ ^RW[A-Za-z0-9+/]{54}$ ]]; then
+            echo "::error::MINISIGN_SECRET_KEY is set but .github/minisign.pub pins no public key (its second line): nothing signed"
+            exit 1
+          fi
+          for try in 1 2 3 4 5 6; do
+            sudo apt-get install -y -q minisign && break
+            [ "$try" -lt 6 ] || { echo "::error::apt-get install minisign failed six times"; exit 1; }
+            sleep $((try * 20)); sudo apt-get update -q || true
+          done
+          umask 077
+          key="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$key" "$key.in" "$key.pub"' EXIT
+          # The secret is the key file whole, its comment line and its key
+          # line; the key line alone is taken too. CRs, trailing blanks and
+          # empty lines go.
+          printf '%s\n' "$MINISIGN_SECRET_KEY" | tr -d '\r' | sed -e 's/[[:space:]]*$//' -e '/^$/d' > "$key.in"
+          lines=$(wc -l < "$key.in")
+          if [ "$lines" -eq 1 ] && ! grep -q '^untrusted comment:' "$key.in"; then
+            { echo "untrusted comment: minisign secret key"; cat "$key.in"; } > "$key"
+          else
+            cp "$key.in" "$key"
+          fi
+          if ! minisign -R -s "$key" -p "$key.pub" < /dev/null > /dev/null 2>&1; then
+            echo "::error::MINISIGN_SECRET_KEY is not a minisign secret key without a password ($lines line(s) after trimming)"
+            exit 1
+          fi
+          if [ "$(sed -n 2p "$key.pub")" != "$pinned" ]; then
+            echo "::error::MINISIGN_SECRET_KEY is another key than the one .github/minisign.pub pins ($pinned): nothing signed"
+            exit 1
+          fi
+          # The trusted comment names the release: a SHA256SUMS of one tag
+          # does not pass for another's.
+          minisign -S -s "$key" -m dist/SHA256SUMS -t "niko-server $TAG" < /dev/null
+          minisign -Vm dist/SHA256SUMS -P "$pinned"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,6 +138,10 @@ jobs:
           if [ -f "docs/release-notes/$TAG.md" ]; then flags+=(--notes-file "docs/release-notes/$TAG.md"); fi
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
+            # an unsigned run again leaves no signature of the SHA256SUMS before
+            if [ ! -f dist/SHA256SUMS.minisig ]; then
+              gh release delete-asset "$TAG" SHA256SUMS.minisig --yes 2> /dev/null || true
+            fi
           else
             gh release create "$TAG" dist/* "${flags[@]}"
           fi

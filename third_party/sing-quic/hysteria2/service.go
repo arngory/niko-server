@@ -32,6 +32,10 @@ import (
 	aTLS "github.com/sagernet/sing/common/tls"
 )
 
+// maxBrutalBPS is the most a client's Hysteria-CC-RX is taken as (neko):
+// 100 Gbit/s in bytes a second.
+const maxBrutalBPS = 100_000_000_000 / 8
+
 type ServiceOptions struct {
 	Context               context.Context
 	Logger                logger.Logger
@@ -256,54 +260,59 @@ func (s *Service[U]) UpdateUsers(userList []U, passwordList []string) {
 }
 
 func (s *Service[U]) Start(conn net.PacketConn) error {
+	if s.realmServer != nil {
+		return s.startWithRealm(conn)
+	}
+	if s.geckoPassword != "" {
+		conn = NewGeckoConn(conn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
+	} else if s.salamanderPassword != "" {
+		conn = NewSalamanderConn(conn, []byte(s.salamanderPassword))
+	}
+	obfsEnabled := s.geckoPassword != "" || s.salamanderPassword != ""
+	if obfsEnabled && s.obfsConnFilter != nil {
+		conn = s.obfsConnFilter(conn)
+	}
 	err := qtls.ConfigureHTTP3(s.tlsConfig)
 	if err != nil {
 		return err
 	}
+	listener, err := qtls.ListenWithOptions(conn, s.tlsConfig, s.quicConfig, qtls.ListenOptions{
+		DisableVersionNegotiationPackets: obfsEnabled,
+		StatelessReset:                   !obfsEnabled,
+		StatelessResetKey:                s.statelessResetKey,
+		ConnectionIDGenerator:            s.connIDGenerator,
+	})
+	if err != nil {
+		return err
+	}
+	s.quicListener = listener
+	go s.loopConnections(listener)
+	return nil
+}
+
+func (s *Service[U]) startWithRealm(conn net.PacketConn) error {
+	punchConn, err := s.realmServer.Start(s.ctx, conn)
+	if err != nil {
+		return E.Cause(err, "start realm server")
+	}
+	var quicConn net.PacketConn = punchConn
+	if s.geckoPassword != "" {
+		quicConn = NewGeckoConn(quicConn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
+	} else if s.salamanderPassword != "" {
+		quicConn = NewSalamanderConn(quicConn, []byte(s.salamanderPassword))
+	}
+	err = qtls.ConfigureHTTP3(s.tlsConfig)
+	if err != nil {
+		return E.Errors(err, s.realmServer.Close())
+	}
 	obfsEnabled := s.geckoPassword != "" || s.salamanderPassword != ""
-	options := qtls.ListenOptions{
+	listener, err := qtls.ListenWithOptions(quicConn, s.tlsConfig, s.quicConfig, qtls.ListenOptions{
 		DisableVersionNegotiationPackets: obfsEnabled,
 		StatelessReset:                   !obfsEnabled,
 		ConnectionIDGenerator:            s.connIDGenerator,
-	}
-	if s.realmServer == nil {
-		// neko: without a realm, the obfuscation stays a socket under quic-go,
-		// as before upstream's packet codecs (6fa4bb8). A codec decodes in
-		// quic-go's buffer of 1452 bytes, so a client's packet of more than
-		// 1444 lost its end again (salamander's 8 bytes of salt; P-6), and it
-		// turns DF off, and with it the server's path MTU discovery, which
-		// the UDP front's DF sends count on; nor are the QUIC packets plain
-		// anywhere ObfsConnFilter could see them. A realm's punch packets come
-		// before the obfuscation, so a realm takes upstream's codecs (without
-		// ObfsConnFilter and StatelessResetKey, as before).
-		if s.geckoPassword != "" {
-			conn = NewGeckoConn(conn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
-		} else if s.salamanderPassword != "" {
-			conn = NewSalamanderConn(conn, []byte(s.salamanderPassword))
-		}
-		if obfsEnabled && s.obfsConnFilter != nil {
-			conn = s.obfsConnFilter(conn)
-		}
-		options.StatelessResetKey = s.statelessResetKey
-	} else {
-		if s.geckoPassword != "" {
-			options.PacketCodec = NewGeckoCodec([]byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
-		} else if s.salamanderPassword != "" {
-			options.PacketCodec = NewSalamanderCodec([]byte(s.salamanderPassword))
-		}
-		var punchConn *realm.PunchPacketConn
-		punchConn, err = s.realmServer.Start(s.ctx, conn)
-		if err != nil {
-			return E.Cause(err, "start realm server")
-		}
-		options.PacketInterceptor = punchConn.InterceptPacket
-	}
-	listener, err := qtls.ListenWithOptions(conn, s.tlsConfig, s.quicConfig, options)
+	})
 	if err != nil {
-		if s.realmServer != nil {
-			return E.Errors(err, s.realmServer.Close())
-		}
-		return err
+		return E.Errors(err, s.realmServer.Close())
 	}
 	s.quicListener = listener
 	go s.loopConnections(listener)
@@ -506,11 +515,16 @@ func (s *serverSession[U]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 		var rxAuto bool
 		var brutal *hyCC.BrutalSender
-		if !(s.receiveBPS == 0 && s.ignoreClientBandwidth) && request.Rx > 0 {
-			rx := request.Rx
-			if s.sendBPS > 0 && rx > s.sendBPS {
-				rx = s.sendBPS
-			}
+		rx := request.Rx
+		if s.sendBPS > 0 && rx > s.sendBPS {
+			rx = s.sendBPS
+		}
+		// neko: a rate past maxBrutalBPS (100 Gbit/s) means no link, and
+		// one of 2^63 or more was a negative rate in Brutal, its window
+		// below zero: the connection could not send, its auth answer
+		// included. Without a ceiling (sendBPS) such a client's Rx is no
+		// client limit, BBR, as for one that names none.
+		if !(s.receiveBPS == 0 && s.ignoreClientBandwidth) && rx > 0 && rx <= maxBrutalBPS {
 			brutal = hyCC.NewBrutalSender(rx, s.quicConn.InitialPacketSize(), s.brutalDebug, s.logger)
 			s.setCongestionControl(user, brutal)
 		} else {

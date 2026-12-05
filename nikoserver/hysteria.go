@@ -287,7 +287,7 @@ func runHysteriaMem(ctx context.Context, c *BackendConfig, conn *packetConn, log
 		ReceiveBPS:            uint64(c.Options.DownMbps * hysteria.MbpsToBps),
 		SalamanderPassword:    salamander,
 		TLSConfig:             tlsConfig,
-		UDPTimeout:            2 * time.Minute,
+		UDPTimeout:            udpIdle,
 		Handler:               &outbound{dial: dial, log: log, probe: c.Options.Probe, lim: lim},
 		MasqueradeHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "0")
@@ -459,6 +459,8 @@ type outbound struct {
 	// lim are the backend's limits; made at first use when nil (tests).
 	lim     *hyLimits
 	limOnce sync.Once
+	// idle is a UDP session's udpIdle; 0 is udpIdle (tests shorten it).
+	idle time.Duration
 }
 
 func (o *outbound) limits() *hyLimits {

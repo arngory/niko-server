@@ -70,8 +70,8 @@ type DNSZone struct {
 	// dnstt's.
 	Probe bool `json:"probe,omitempty"`
 	// NS: the names the zone is delegated to. With them the front answers
-	// SOA and NS at the zone's apex itself (dnstt zones: the answers are
-	// built as dnstt's), the first being the SOA's primary.
+	// SOA and NS at the zone's apex itself (the answers are built as
+	// dnstt's), the first being the SOA's primary.
 	NS []string `json:"ns,omitempty"`
 	// SealPad: the zone's dnstt answers are sealed (dnsseal-v1, required):
 	// the front pads the TXT data of its probe answers as they are padded,

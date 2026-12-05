@@ -74,34 +74,7 @@ var salamanderBuf = sync.Pool{New: func() any { b := make([]byte, 2048); return 
 
 const ObfsTypeSalamander = "salamander"
 
-type SalamanderCodec struct {
-	password []byte
-}
-
-func NewSalamanderCodec(password []byte) *SalamanderCodec {
-	return &SalamanderCodec{password: password[:len(password):len(password)]}
-}
-
-func (c *SalamanderCodec) Encode(b []byte, write func(datagram []byte) error) error {
-	buffer := buf.NewSize(salamanderSaltLen + len(b))
-	defer buffer.Release()
-	salt := buffer.WriteRandom(salamanderSaltLen)
-	key := salamanderKey(c.password, salt)
-	SalamanderXOR(buffer.Extend(len(b)), b, &key, 0)
-	return write(buffer.Bytes())
-}
-
-func (c *SalamanderCodec) Decode(b []byte, _ net.Addr) ([]byte, bool) {
-	if len(b) <= salamanderSaltLen {
-		return nil, false
-	}
-	key := salamanderKey(c.password, b[:salamanderSaltLen])
-	data := b[salamanderSaltLen:]
-	SalamanderXOR(data, data, &key, 0)
-	return data, true
-}
-
-// salamanderXOR is upstream's (6fa4bb8), on SalamanderXOR (neko): its
+// salamanderXOR is upstream's (ffca1ff), on SalamanderXOR (neko): its
 // subtle.XORBytes over each 32 bytes of the key took about 5 times as long
 // on a full packet. It returns where the key stream goes on.
 func salamanderXOR(dst, src []byte, key *[blake2b.Size256]byte, keyOffset int) int {

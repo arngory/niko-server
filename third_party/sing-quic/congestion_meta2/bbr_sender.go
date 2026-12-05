@@ -662,7 +662,9 @@ func (b *bbrSender) getMinRtt() time.Duration {
 // Computes the target congestion window using the specified gain.
 func (b *bbrSender) getTargetCongestionWindow(gain float64) congestion.ByteCount {
 	bdp := bdpFromRttAndBandwidth(b.getMinRtt(), b.bandwidthEstimate())
-	congestionWindow := congestion.ByteCount(gain * float64(bdp))
+	// neko: at most 2^62 before the conversion, which is undefined past
+	// int64 (a saturated BDP times a gain); unreachable short of that.
+	congestionWindow := congestion.ByteCount(min(gain*float64(bdp), 1<<62))
 
 	// BDP estimate will be zero if no bandwidth samples are available yet.
 	if congestionWindow == 0 {
@@ -1000,8 +1002,13 @@ func (b *bbrSender) shouldExitStartupDueToLoss(lastPacketSendState *sendTimeStat
 	return false
 }
 
+// neko: in 128 bits, as bytesFromBandwidthAndTimeDelta: the product
+// overflowed from 1 Gbit/s times 9.2 s of min RTT.
 func bdpFromRttAndBandwidth(rtt time.Duration, bandwidth Bandwidth) congestion.ByteCount {
-	return congestion.ByteCount(rtt) * congestion.ByteCount(bandwidth) / congestion.ByteCount(BytesPerSecond) / congestion.ByteCount(time.Second)
+	if rtt <= 0 {
+		return 0
+	}
+	return congestion.ByteCount(mulDiv(uint64(rtt), uint64(bandwidth), uint64(BytesPerSecond)*uint64(time.Second)))
 }
 
 func (b *bbrSender) OnPacketNeutered(packetNumber congestion.PacketNumber) {

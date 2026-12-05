@@ -8,7 +8,8 @@ raycontrol), а бэкенды передают потоки во внутрен
 здесь ничего не настраивается.
 
 Выпуски: [GitHub](https://github.com/arngory/niko-server/releases) (pre-release): `niko-server-linux-{amd64,arm64}` и
-`SHA256SUMS`; raycontrol закрепляет тег и хеши в `deploy/versions.env`.
+`SHA256SUMS` (с подписью minisign `SHA256SUMS.minisig`, когда ключ выпусков заведён: CONTRIBUTING.md); raycontrol
+закрепляет тег и хеши в `deploy/versions.env`.
 
 ## Сборка и тесты
 
