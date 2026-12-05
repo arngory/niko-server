@@ -256,54 +256,59 @@ func (s *Service[U]) UpdateUsers(userList []U, passwordList []string) {
 }
 
 func (s *Service[U]) Start(conn net.PacketConn) error {
+	if s.realmServer != nil {
+		return s.startWithRealm(conn)
+	}
+	if s.geckoPassword != "" {
+		conn = NewGeckoConn(conn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
+	} else if s.salamanderPassword != "" {
+		conn = NewSalamanderConn(conn, []byte(s.salamanderPassword))
+	}
+	obfsEnabled := s.geckoPassword != "" || s.salamanderPassword != ""
+	if obfsEnabled && s.obfsConnFilter != nil {
+		conn = s.obfsConnFilter(conn)
+	}
 	err := qtls.ConfigureHTTP3(s.tlsConfig)
 	if err != nil {
 		return err
 	}
+	listener, err := qtls.ListenWithOptions(conn, s.tlsConfig, s.quicConfig, qtls.ListenOptions{
+		DisableVersionNegotiationPackets: obfsEnabled,
+		StatelessReset:                   !obfsEnabled,
+		StatelessResetKey:                s.statelessResetKey,
+		ConnectionIDGenerator:            s.connIDGenerator,
+	})
+	if err != nil {
+		return err
+	}
+	s.quicListener = listener
+	go s.loopConnections(listener)
+	return nil
+}
+
+func (s *Service[U]) startWithRealm(conn net.PacketConn) error {
+	punchConn, err := s.realmServer.Start(s.ctx, conn)
+	if err != nil {
+		return E.Cause(err, "start realm server")
+	}
+	var quicConn net.PacketConn = punchConn
+	if s.geckoPassword != "" {
+		quicConn = NewGeckoConn(quicConn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
+	} else if s.salamanderPassword != "" {
+		quicConn = NewSalamanderConn(quicConn, []byte(s.salamanderPassword))
+	}
+	err = qtls.ConfigureHTTP3(s.tlsConfig)
+	if err != nil {
+		return E.Errors(err, s.realmServer.Close())
+	}
 	obfsEnabled := s.geckoPassword != "" || s.salamanderPassword != ""
-	options := qtls.ListenOptions{
+	listener, err := qtls.ListenWithOptions(quicConn, s.tlsConfig, s.quicConfig, qtls.ListenOptions{
 		DisableVersionNegotiationPackets: obfsEnabled,
 		StatelessReset:                   !obfsEnabled,
 		ConnectionIDGenerator:            s.connIDGenerator,
-	}
-	if s.realmServer == nil {
-		// neko: without a realm, the obfuscation stays a socket under quic-go,
-		// as before upstream's packet codecs (6fa4bb8). A codec decodes in
-		// quic-go's buffer of 1452 bytes, so a client's packet of more than
-		// 1444 lost its end again (salamander's 8 bytes of salt; P-6), and it
-		// turns DF off, and with it the server's path MTU discovery, which
-		// the UDP front's DF sends count on; nor are the QUIC packets plain
-		// anywhere ObfsConnFilter could see them. A realm's punch packets come
-		// before the obfuscation, so a realm takes upstream's codecs (without
-		// ObfsConnFilter and StatelessResetKey, as before).
-		if s.geckoPassword != "" {
-			conn = NewGeckoConn(conn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
-		} else if s.salamanderPassword != "" {
-			conn = NewSalamanderConn(conn, []byte(s.salamanderPassword))
-		}
-		if obfsEnabled && s.obfsConnFilter != nil {
-			conn = s.obfsConnFilter(conn)
-		}
-		options.StatelessResetKey = s.statelessResetKey
-	} else {
-		if s.geckoPassword != "" {
-			options.PacketCodec = NewGeckoCodec([]byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
-		} else if s.salamanderPassword != "" {
-			options.PacketCodec = NewSalamanderCodec([]byte(s.salamanderPassword))
-		}
-		var punchConn *realm.PunchPacketConn
-		punchConn, err = s.realmServer.Start(s.ctx, conn)
-		if err != nil {
-			return E.Cause(err, "start realm server")
-		}
-		options.PacketInterceptor = punchConn.InterceptPacket
-	}
-	listener, err := qtls.ListenWithOptions(conn, s.tlsConfig, s.quicConfig, options)
+	})
 	if err != nil {
-		if s.realmServer != nil {
-			return E.Errors(err, s.realmServer.Close())
-		}
-		return err
+		return E.Errors(err, s.realmServer.Close())
 	}
 	s.quicListener = listener
 	go s.loopConnections(listener)

@@ -14,11 +14,12 @@ import (
 	aTLS "github.com/sagernet/sing/common/tls"
 )
 
-// Without a realm, the server's salamander is a socket under quic-go (neko),
-// not upstream's packet codec (6fa4bb8): a codec decodes in quic-go's buffer
-// of 1452 bytes, which cut a client's packet of more than 1444 (P-6), and no
-// plain packets pass where ObfsConnFilter could see them. A client's QUIC
-// packet of 1452 bytes, 1460 on the wire, reaches the filter whole and plain.
+// Without a realm, the server's salamander is a socket under quic-go, with
+// ObfsConnFilter between them (neko): a client's QUIC packet of 1452 bytes,
+// 1460 on the wire, reaches the filter whole and plain. Reading into quic-go's
+// buffer of 1452 bytes, as upstream's ReadFrom does, cut a client's packet of
+// more than 1444 (P-6); and a packet codec in quic-go (6fa4bb8 on upstream's
+// dev line) would leave the filter no plain packets.
 func TestServiceSalamanderUnderQUIC(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

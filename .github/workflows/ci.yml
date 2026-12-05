@@ -55,6 +55,7 @@ jobs:
           . .github/interop.env
           git clone --filter=blob:none "$REPOSITORY_SING_BOX" core
           git -C core checkout -q "$COMMIT_SING_BOX"
+          git -C core worktree add -q ../core-previous "$COMMIT_SING_BOX_PREVIOUS"
           git clone --filter=blob:none "$REPOSITORY_XRAY" xray
           git -C xray checkout -q "$COMMIT_XRAY"
 
@@ -93,11 +94,14 @@ jobs:
         with:
           go-version-file: core/go.mod
           cache: false
-      - name: Build the client core
-        working-directory: core
+      # The current client's core and the released Niko 1.69.1's (.github/interop.env): a node serves both.
+      - name: Build the client cores
         run: |
-          go build -o /tmp/sing-box -ldflags=-checklinkname=0 \
-            -tags=with_utls,with_quic,with_dnstt,with_masterdnsvpn,badlinkname,tfogo_checklinkname0 ./cmd/sing-box
+          for c in core core-previous; do
+            mkdir -p /tmp/$c
+            (cd $c && go build -o /tmp/$c/sing-box -ldflags=-checklinkname=0 \
+              -tags=with_utls,with_quic,with_dnstt,with_masterdnsvpn,badlinkname,tfogo_checklinkname0 ./cmd/sing-box)
+          done
 
       - name: Start the node
         run: |
@@ -155,16 +159,20 @@ jobs:
               {type: "masterdnsvpn", tag: "mdns", domains: ["v.example.com"], resolvers: ["127.0.0.1:5353"],
                encryption_method: 5, encryption_key: $key, mode: "tcp"}],
             route: {rules: [{inbound: ["in-dnstt"], outbound: "inner-dnstt"}, {inbound: ["in-mdns"], outbound: "inner-mdns"}]}}' > /tmp/client.json
-          /tmp/sing-box check -c /tmp/client.json
-          nohup /tmp/sing-box run -c /tmp/client.json > /tmp/client.log 2>&1 &
-          sleep 3
           fail=0
           probe() {
             got=$(curl -s -m 90 -o /dev/null -w '%{http_code}' -x "socks5h://127.0.0.1:$2" https://www.gstatic.com/generate_204 || true)
             echo "$1: $got (want 204)"; [ "$got" = 204 ] || fail=1
           }
-          probe "dnstt → inner (VLESS ML-KEM-768)" 11080
-          probe "MasterDnsVPN AES-256-GCM → inner (VLESS ML-KEM-768)" 11081
+          for c in core core-previous; do
+            /tmp/$c/sing-box check -c /tmp/client.json
+            /tmp/$c/sing-box run -c /tmp/client.json > /tmp/client-$c.log 2>&1 &
+            client=$!
+            sleep 3
+            probe "$c: dnstt → inner (VLESS ML-KEM-768)" 11080
+            probe "$c: MasterDnsVPN AES-256-GCM → inner (VLESS ML-KEM-768)" 11081
+            kill "$client"; wait "$client" || true
+          done
           # the node answers no foreign names
           dig +short +tries=1 +time=3 @127.0.0.1 -p 5353 example.org A > /tmp/dig.out 2>&1 || true
           dig +tries=1 +time=3 @127.0.0.1 -p 5353 example.org A | grep -q "status: REFUSED" && echo "foreign name: REFUSED" || { echo "foreign name not refused"; fail=1; }
@@ -173,7 +181,7 @@ jobs:
       - name: Logs
         if: always()
         run: |
-          for f in inner dns mdns front client; do echo "--- $f"; tail -n 20 /tmp/$f.log 2>/dev/null || true; done
+          for f in inner dns mdns front client-core client-core-previous; do echo "--- $f"; tail -n 20 /tmp/$f.log 2>/dev/null || true; done
           pkill -x xray || true; pkill -x niko-server || true; pkill -x sing-box || true
 
   # The one check the ruleset on main asks of CI: green when every job above passed or was skipped.
