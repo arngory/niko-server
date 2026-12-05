@@ -459,6 +459,8 @@ type outbound struct {
 	// lim are the backend's limits; made at first use when nil (tests).
 	lim     *hyLimits
 	limOnce sync.Once
+	// idle is a UDP session's udpIdle; 0 is udpIdle (tests shorten it).
+	idle time.Duration
 }
 
 func (o *outbound) limits() *hyLimits {

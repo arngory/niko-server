@@ -28,9 +28,10 @@ const (
 	udpNames      = 64               // names a session keeps (udpResolved)
 	udpNameMiss   = 30 * time.Second // a failed lookup of the session's own
 	udpLookupWait = 5 * time.Second  // a datagram's wait for its name
-	// udpIdle ends a session silent both ways this long: the outbound
-	// socket's read deadline here, sing-quic's UDPTimeout (hysteria.go)
-	// for the client's side. Past the client core's own 5 minutes
+	// udpIdle ends a session silent both ways this long: here (relayUDP)
+	// by the socket's read deadline, re-armed while the client sends, and
+	// by sing-quic's UDPTimeout (hysteria.go), whose timer either
+	// direction restarts. Past the client core's own 5 minutes
 	// (sing-box C.UDPTimeout, its tun's and mixed's udp_timeout), so the
 	// client ends a flow, not the node: at 2 minutes a flow quiet for
 	// longer (WireGuard without keepalive) went on from a new port of the
@@ -112,13 +113,31 @@ func (o *outbound) relayUDP(ctx context.Context, conn N.PacketConn, client M.Soc
 		udp.Close()
 		conn.Close()
 	}()
+	idle := o.idle
+	if idle <= 0 {
+		idle = udpIdle
+	}
 	go func() {
 		defer cancel(nil)
 		b := make([]byte, 65535)
+		wait := idle
 		for {
-			_ = udp.SetReadDeadline(time.Now().Add(udpIdle))
+			_ = udp.SetReadDeadline(time.Now().Add(wait))
+			wait = idle
 			n, from, err := udp.ReadFromUDPAddrPort(b)
 			if err != nil {
+				// Silent both ways for idle ends the session; a datagram
+				// the client sent since (slot.touch, below) restarts the
+				// clock: the deadline is re-armed for the rest of it, no
+				// syscall a sent datagram. Before v0.19.5 a session that
+				// only sent ended here after 2 minutes, however busy.
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					if rest := idle - time.Duration(monoAt(lim.clock())-slot.last.Load()); rest > 0 {
+						wait = rest
+						continue
+					}
+				}
 				return
 			}
 			buffer := buf.As(b[:n])
