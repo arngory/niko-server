@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+# The release is built with the Go of go.mod's go line, as CI tests it (ci.yml).
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   check:
     runs-on: ubuntu-latest

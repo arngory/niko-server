@@ -21,9 +21,15 @@ concurrency:
 permissions:
   contents: read
 
+# The Go that setup-go installs from go.mod's go line and no other: without
+# this a go.mod's toolchain line, or a module's newer go line, made the go
+# command fetch another toolchain behind setup-go's back.
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   # Known vulnerabilities reachable from our code, in the standard library
-  # (the toolchain go.mod names) and the modules: a release built on an
+  # (the Go of go.mod's go line) and the modules: a release built on an
   # old patch release shipped dozens (v0.16.0 on go1.26.0).
   govulncheck:
     runs-on: ubuntu-latest
@@ -61,16 +67,16 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: xray/go.mod
+          # One Go for everything this job builds: the go line of our go.mod
+          # (no toolchain line), Xray and the client cores too. GOTOOLCHAIN
+          # is local (above): a module asking for a newer Go fails the build
+          # rather than fetch another toolchain.
+          go-version-file: go.mod
           cache: false
       - name: Build Xray
         working-directory: xray
         run: CGO_ENABLED=0 go build -o /tmp/xray -trimpath ./main
 
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-          cache: false
       - name: Unit and in-process tests
         run: go vet ./... && go test -race -count=1 -timeout 900s ./...
       # The vendored dnstt is a module of its own: ./... above does not reach
@@ -90,10 +96,6 @@ jobs:
       - name: Build niko-server
         run: CGO_ENABLED=0 go build -o /tmp/niko-server -trimpath ./cmd/niko-server
 
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: core/go.mod
-          cache: false
       # The current client's core and the released Niko 1.69.1's (.github/interop.env): a node serves both.
       - name: Build the client cores
         run: |
