@@ -1000,8 +1000,13 @@ func (b *bbrSender) shouldExitStartupDueToLoss(lastPacketSendState *sendTimeStat
 	return false
 }
 
+// neko: in 128 bits, as bytesFromBandwidthAndTimeDelta: the product
+// overflowed from 1 Gbit/s times 9.2 s of min RTT.
 func bdpFromRttAndBandwidth(rtt time.Duration, bandwidth Bandwidth) congestion.ByteCount {
-	return congestion.ByteCount(rtt) * congestion.ByteCount(bandwidth) / congestion.ByteCount(BytesPerSecond) / congestion.ByteCount(time.Second)
+	if rtt <= 0 {
+		return 0
+	}
+	return congestion.ByteCount(mulDiv(uint64(rtt), uint64(bandwidth), uint64(BytesPerSecond)*uint64(time.Second)))
 }
 
 func (b *bbrSender) OnPacketNeutered(packetNumber congestion.PacketNumber) {

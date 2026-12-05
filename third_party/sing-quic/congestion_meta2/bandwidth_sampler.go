@@ -824,7 +824,14 @@ func (b *bandwidthSampler) onPacketAcknowledged(ackTime monotime.Time, packetNum
 	// Note: this sample does not account for delayed acknowledgement time.  This
 	// means that the RTT measurements here can be artificially high, especially
 	// on low bandwidth connections.
-	sample.rtt = ackTime.Sub(sentPacketPointer.sentTime)
+	// neko: only a positive one. quic-go takes the receive time of the
+	// packet that carried the ACK as the event's time, which can be earlier
+	// than the send time of a packet the ACK acknowledges, sent while that
+	// packet waited to be processed; quic-go's RTTStats drops such a sample
+	// too. A negative one stayed the min RTT for 10 s.
+	if rtt := ackTime.Sub(sentPacketPointer.sentTime); rtt > 0 {
+		sample.rtt = rtt
+	}
 	sample.sendRate = sendRate
 	sentPacketToSendTimeState(sentPacketPointer, &sample.stateAtSend)
 
@@ -865,9 +872,15 @@ func sentPacketToSendTimeState(sentPacket *connectionStateOnSentPacket, sendTime
 
 // BytesFromBandwidthAndTimeDelta calculates the bytes
 // from a bandwidth(bits per second) and a time delta
+//
+// neko: in 128 bits. Bits per second times nanoseconds overflowed an int64
+// from 1 Gbit/s over 9.2 s, and the ack aggregation epoch reaches back over
+// an idle period: about a gigabyte of extra acked went into the window.
 func bytesFromBandwidthAndTimeDelta(bandwidth Bandwidth, delta time.Duration) congestion.ByteCount {
-	return (congestion.ByteCount(bandwidth) * congestion.ByteCount(delta)) /
-		(congestion.ByteCount(time.Second) * 8)
+	if delta <= 0 {
+		return 0
+	}
+	return congestion.ByteCount(mulDiv(uint64(bandwidth), uint64(delta), uint64(time.Second)*8))
 }
 
 func timeDeltaFromBytesAndBandwidth(bytes congestion.ByteCount, bandwidth Bandwidth) time.Duration {
