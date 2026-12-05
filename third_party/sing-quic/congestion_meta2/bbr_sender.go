@@ -662,7 +662,9 @@ func (b *bbrSender) getMinRtt() time.Duration {
 // Computes the target congestion window using the specified gain.
 func (b *bbrSender) getTargetCongestionWindow(gain float64) congestion.ByteCount {
 	bdp := bdpFromRttAndBandwidth(b.getMinRtt(), b.bandwidthEstimate())
-	congestionWindow := congestion.ByteCount(gain * float64(bdp))
+	// neko: at most 2^62 before the conversion, which is undefined past
+	// int64 (a saturated BDP times a gain); unreachable short of that.
+	congestionWindow := congestion.ByteCount(min(gain*float64(bdp), 1<<62))
 
 	// BDP estimate will be zero if no bandwidth samples are available yet.
 	if congestionWindow == 0 {

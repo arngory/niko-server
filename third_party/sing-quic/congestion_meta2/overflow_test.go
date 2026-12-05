@@ -162,3 +162,15 @@ func TestNegativeRTTSample(t *testing.T) {
 		t.Fatalf("min RTT %s after an ACK earlier than the send, want 10ms", b.minRtt)
 	}
 }
+
+// A saturated BDP times a gain is past int64, which the conversion to a
+// byte count leaves undefined (amd64 gives MinInt64, and the window fell to
+// its minimum); the target stops at 2^62.
+func TestTargetWindowSaturatedBDP(t *testing.T) {
+	b := newTestSender()
+	b.maxBandwidth.Update(infBandwidth, b.roundTripCount)
+	b.minRtt = time.Duration(math.MaxInt64)
+	if got := b.getTargetCongestionWindow(defaultHighGain); got != 1<<62 {
+		t.Fatalf("target %d, want 1<<62", got)
+	}
+}
