@@ -32,6 +32,10 @@ import (
 	aTLS "github.com/sagernet/sing/common/tls"
 )
 
+// maxBrutalBPS is the most a client's Hysteria-CC-RX is taken as (neko):
+// 100 Gbit/s in bytes a second.
+const maxBrutalBPS = 100_000_000_000 / 8
+
 type ServiceOptions struct {
 	Context               context.Context
 	Logger                logger.Logger
@@ -511,11 +515,16 @@ func (s *serverSession[U]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 		var rxAuto bool
 		var brutal *hyCC.BrutalSender
-		if !(s.receiveBPS == 0 && s.ignoreClientBandwidth) && request.Rx > 0 {
-			rx := request.Rx
-			if s.sendBPS > 0 && rx > s.sendBPS {
-				rx = s.sendBPS
-			}
+		rx := request.Rx
+		if s.sendBPS > 0 && rx > s.sendBPS {
+			rx = s.sendBPS
+		}
+		// neko: a rate past maxBrutalBPS (100 Gbit/s) means no link, and
+		// one of 2^63 or more was a negative rate in Brutal, its window
+		// below zero: the connection could not send, its auth answer
+		// included. Without a ceiling (sendBPS) such a client's Rx is no
+		// client limit, BBR, as for one that names none.
+		if !(s.receiveBPS == 0 && s.ignoreClientBandwidth) && rx > 0 && rx <= maxBrutalBPS {
 			brutal = hyCC.NewBrutalSender(rx, s.quicConn.InitialPacketSize(), s.brutalDebug, s.logger)
 			s.setCongestionControl(user, brutal)
 		} else {

@@ -132,9 +132,14 @@ func (r *rawHy2) auth(t *testing.T, password string, rx int) int {
 
 // tryAuth is auth that may fail: a connection closed at once.
 func (r *rawHy2) tryAuth(password string, rx int) (int, error) {
+	return r.tryAuthRx(password, strconv.Itoa(rx))
+}
+
+// tryAuthRx is tryAuth with Hysteria-CC-RX as given, any uint64.
+func (r *rawHy2) tryAuthRx(password, rx string) (int, error) {
 	req, _ := http.NewRequest(http.MethodPost, "https://hysteria/auth", nil)
 	req.Header.Set("Hysteria-Auth", password)
-	req.Header.Set("Hysteria-CC-RX", strconv.Itoa(rx))
+	req.Header.Set("Hysteria-CC-RX", rx)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	resp, err := r.h3.RoundTrip(req.WithContext(ctx))
