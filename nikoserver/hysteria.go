@@ -287,7 +287,7 @@ func runHysteriaMem(ctx context.Context, c *BackendConfig, conn *packetConn, log
 		ReceiveBPS:            uint64(c.Options.DownMbps * hysteria.MbpsToBps),
 		SalamanderPassword:    salamander,
 		TLSConfig:             tlsConfig,
-		UDPTimeout:            2 * time.Minute,
+		UDPTimeout:            udpIdle,
 		Handler:               &outbound{dial: dial, log: log, probe: c.Options.Probe, lim: lim},
 		MasqueradeHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "0")

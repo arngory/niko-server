@@ -28,7 +28,14 @@ const (
 	udpNames      = 64               // names a session keeps (udpResolved)
 	udpNameMiss   = 30 * time.Second // a failed lookup of the session's own
 	udpLookupWait = 5 * time.Second  // a datagram's wait for its name
-	udpIdle       = 2 * time.Minute
+	// udpIdle ends a session silent both ways this long: the outbound
+	// socket's read deadline here, sing-quic's UDPTimeout (hysteria.go)
+	// for the client's side. Past the client core's own 5 minutes
+	// (sing-box C.UDPTimeout, its tun's and mixed's udp_timeout), so the
+	// client ends a flow, not the node: at 2 minutes a flow quiet for
+	// longer (WireGuard without keepalive) went on from a new port of the
+	// node, and its peer answered only after a new handshake.
+	udpIdle = 6 * time.Minute
 )
 
 // udpResolved is what a session knows of a name until a moment, so that
