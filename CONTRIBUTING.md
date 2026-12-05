@@ -66,7 +66,11 @@
 1. `docs/release-notes/vX.Y.Z.md`: по-английски, затем по-русски, без голых `#N`.
 2. Выпуск — ручной запуск `release.yml` (Actions → Release → Run workflow, ветка `main`, тег `vX.Y.Z`). Workflow
    проверяет, что коммит в `main`, прогоняет весь CI, собирает `niko-server-linux-{amd64,arm64}` и `SHA256SUMS`,
-   ставит тег и публикует pre-release. Правил на теги здесь нет: тег ставит сам workflow.
+   ставит тег и публикует pre-release. Правил на теги здесь нет: тег ставит сам workflow. С секретом
+   `MINISIGN_SECRET_KEY` (ключ minisign без пароля, публичная половина закреплена в `.github/minisign.pub`) рядом
+   ложится подпись `SHA256SUMS.minisig` с доверенным комментарием `niko-server vX.Y.Z`; без секрета выпуск
+   выходит без подписи, с уведомлением в журнале. Секрет есть, а ключа в `.github/minisign.pub` нет или он
+   другой — выпуск останавливается.
 3. Сборка воспроизводима: из чистого клона того же коммита (`go build -trimpath -ldflags "-s -w -X
    main.version=vX.Y.Z"`, Go из `go.mod`) суммы совпадают с `SHA256SUMS` побайтно. Это сверяют перед закреплением в
    raycontrol.

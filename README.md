@@ -8,7 +8,8 @@ socket of raycontrol's own services); the backends pass the streams on to the no
 its configs and runs it; nothing here is meant to be set up by hand.
 
 Releases: [GitHub](https://github.com/arngory/niko-server/releases) (pre-releases): `niko-server-linux-{amd64,arm64}` and
-`SHA256SUMS`, pinned by tag and hash in raycontrol's `deploy/versions.env`.
+`SHA256SUMS` (signed with minisign, `SHA256SUMS.minisig`, once the release key is set up: CONTRIBUTING.md), pinned by
+tag and hash in raycontrol's `deploy/versions.env`.
 
 ## Build and test
 
