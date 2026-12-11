@@ -7,9 +7,9 @@ require (
 	github.com/quic-go/quic-go v0.64.1
 	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
 	github.com/sagernet/quic-go v0.61.0-sing-box-mod.16
-	github.com/sagernet/sing v0.9.7-0.20261130041537-fdbcdfd4788f
+	github.com/sagernet/sing v0.9.7-0.20261206004712-46da6330808e
 	github.com/sagernet/sing-box v1.14.4
-	github.com/sagernet/sing-quic v0.7.2-0.20261130061349-ffca1ff8aeb0
+	github.com/sagernet/sing-quic v0.7.2-0.20261207120018-a512d1004402
 	github.com/xtaci/kcp-go/v5 v5.6.8
 	github.com/xtaci/smux v1.5.24
 	github.com/yggdrasil-network/yggdrasil-go v0.5.14
@@ -35,7 +35,7 @@ require (
 	github.com/database64128/tfo-go/v2 v2.4.2 // indirect
 	github.com/florianl/go-nfqueue/v2 v2.1.0 // indirect
 	github.com/flynn/noise v1.0.0 // indirect
-	github.com/fsnotify/fsnotify v1.9.0 // indirect
+	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/gologme/log v1.3.0 // indirect
@@ -63,11 +63,11 @@ require (
 	github.com/pierrec/lz4/v4 v4.1.26 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
-	github.com/sagernet/fswatch v0.1.2 // indirect
+	github.com/sagernet/fswatch v0.1.3-0.20261206004412-0f3da2cc8c36 // indirect
 	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077 // indirect
 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b // indirect
-	github.com/sagernet/sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de // indirect
-	github.com/sagernet/sing-usbip v0.0.0-20260817040617-28bd42667eca // indirect
+	github.com/sagernet/sing-tun v0.9.7-0.20261210153310-9920e8469dfc // indirect
+	github.com/sagernet/sing-usbip v0.0.0-20261207105222-acdb2783a594 // indirect
 	github.com/templexxx/cpu v0.1.0 // indirect
 	github.com/templexxx/xorsimd v0.4.2 // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
@@ -85,13 +85,13 @@ require (
 	golang.org/x/tools v0.52.0 // indirect
 )
 
-// sing-box from the fork's niko line at c850435: upstream v1.14.7 with the
+// sing-box from the fork's niko line at 51703e1: upstream v1.14.9 with the
 // client's changes, the core the Niko client's main builds with; masterdnsvpn
-// from the same commit. sing-box v1.14.7 asks for sing-quic ffca1ff, which the
+// from the same commit. sing-box v1.14.9 asks for sing-quic a512d10, which the
 // copy in third_party/sing-quic is on (docs/SPEC.md §5).
-replace github.com/sagernet/sing-box => github.com/arngory/sing-box v1.14.5-0.20261205092405-c8504355f397
+replace github.com/sagernet/sing-box => github.com/arngory/sing-box v1.14.5-0.20261211172331-51703e120ed6
 
-replace masterdnsvpn-go => github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261205092405-c8504355f397
+replace masterdnsvpn-go => github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261211172331-51703e120ed6
 
 replace github.com/yggdrasil-network/yggdrasil-go => github.com/arngory/yggdrasil-go v0.5.16-0.20261122152123-0868f924c764
 
