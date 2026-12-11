@@ -12,10 +12,10 @@ github.com/andybalholm/brotli v1.2.8 h1:H9F6r7RNwzSRsx/lytpIYkbjNFMt2yNBwsJ2+0gp
 github.com/andybalholm/brotli v1.2.8/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
 github.com/arngory/ironwood v0.0.0-20261122151243-84054ae08cbd h1:HIiOykGl+E1g319cLJiKO2oHyhgiKP1+SGS66kfEE8I=
 github.com/arngory/ironwood v0.0.0-20261122151243-84054ae08cbd/go.mod h1:+4Nkaq0kqo0xK/XGawV7wVyj2D2LZeLJOzozZp7yhdM=
-github.com/arngory/sing-box v1.14.5-0.20261211172331-51703e120ed6 h1:XqnUdu7MG0BzXaw9Z3047a5Aubk58FwYjHVyeMoEsPE=
-github.com/arngory/sing-box v1.14.5-0.20261211172331-51703e120ed6/go.mod h1:qfku10D3qug0FbJ+LHZ5ERQkkkMhsQ0f0cBXN3X1OcY=
-github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261211172331-51703e120ed6 h1:QDW8Uf2Zzxxiyg8qMJNPaWeYFOifjX3IEAFD20Y6IWE=
-github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261211172331-51703e120ed6/go.mod h1:QakxWXe6vEM0QJf2+LK5JnqtGXHQYx8EtP66P5dGty0=
+github.com/arngory/sing-box v1.14.5-0.20261211180045-18f5a13a57d7 h1:wYAP0n6gBk2UzCZIA1dwjx7X43pAGcHPxctjKLn0o4E=
+github.com/arngory/sing-box v1.14.5-0.20261211180045-18f5a13a57d7/go.mod h1:qfku10D3qug0FbJ+LHZ5ERQkkkMhsQ0f0cBXN3X1OcY=
+github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261211180045-18f5a13a57d7 h1:/mj6JE5xWkkyHUXCMavCHas/J1053DTkULdGCvSNbmw=
+github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261211180045-18f5a13a57d7/go.mod h1:QakxWXe6vEM0QJf2+LK5JnqtGXHQYx8EtP66P5dGty0=
 github.com/arngory/yggdrasil-go v0.5.16-0.20261122152123-0868f924c764 h1:x8I9+ThUwqEDTkM4QOAPNiynpa01hHKMuXbh3l65xUQ=
 github.com/arngory/yggdrasil-go v0.5.16-0.20261122152123-0868f924c764/go.mod h1:ZHovvzXtikCag5wu0r6h525j1F0ENzMRl6QMTMSZfxE=
 github.com/bits-and-blooms/bitset v1.24.2/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
