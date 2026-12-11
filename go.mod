@@ -85,13 +85,13 @@ require (
 	golang.org/x/tools v0.52.0 // indirect
 )
 
-// sing-box from the fork's niko line at 51703e1: upstream v1.14.9 with the
+// sing-box from the fork's niko line at 18f5a13: upstream v1.14.9 with the
 // client's changes, the core the Niko client's main builds with; masterdnsvpn
 // from the same commit. sing-box v1.14.9 asks for sing-quic a512d10, which the
 // copy in third_party/sing-quic is on (docs/SPEC.md §5).
-replace github.com/sagernet/sing-box => github.com/arngory/sing-box v1.14.5-0.20261211172331-51703e120ed6
+replace github.com/sagernet/sing-box => github.com/arngory/sing-box v1.14.5-0.20261211180045-18f5a13a57d7
 
-replace masterdnsvpn-go => github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261211172331-51703e120ed6
+replace masterdnsvpn-go => github.com/arngory/sing-box/third_party/masterdnsvpn v0.0.0-20261211180045-18f5a13a57d7
 
 replace github.com/yggdrasil-network/yggdrasil-go => github.com/arngory/yggdrasil-go v0.5.16-0.20261122152123-0868f924c764
 
