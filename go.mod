@@ -1,6 +1,6 @@
 module github.com/arngory/niko-server
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/Arceliar/ironwood v0.0.0-20261023231900-0712eccbb962
@@ -13,9 +13,9 @@ require (
 	github.com/xtaci/kcp-go/v5 v5.6.8
 	github.com/xtaci/smux v1.5.24
 	github.com/yggdrasil-network/yggdrasil-go v0.5.14
-	golang.org/x/crypto v0.58.0
-	golang.org/x/net v0.62.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.50.0
 	masterdnsvpn-go v0.0.0
 	www.bamsoftware.com/git/dnstt.git v1.20260501.0
 )
@@ -78,11 +78,11 @@ require (
 	go.uber.org/zap/exp v0.3.0 // indirect
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
-	golang.org/x/mod v0.41.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	golang.org/x/tools v0.51.0 // indirect
+	golang.org/x/tools v0.52.0 // indirect
 )
 
 // sing-box from the fork's niko line at c850435: upstream v1.14.7 with the
