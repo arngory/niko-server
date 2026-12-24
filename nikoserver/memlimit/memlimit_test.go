@@ -263,3 +263,29 @@ func TestSetGoLimit(t *testing.T) {
 		})
 	}
 }
+
+// StatFile is the process's own cgroup's memory.stat (or the nearest
+// ancestor's), none on cgroup v1; Sock reads its sock line.
+func TestStatFile(t *testing.T) {
+	tr, p := newTree(t, "0::/raycontrol.slice/naive.service\n")
+	if f := StatFile(p); f != "" {
+		t.Fatalf("no file: %q", f)
+	}
+	tr.write("fs/raycontrol.slice/memory.stat", "anon 1\nsock 4096\n")
+	if f := StatFile(p); f != tr.path("fs/raycontrol.slice/memory.stat") {
+		t.Fatalf("the ancestor's: %q", f)
+	}
+	tr.write("fs/raycontrol.slice/naive.service/memory.stat", "anon 5\nsock 12288\nshmem 0\n")
+	f := StatFile(p)
+	if n, err := Sock(f); f != tr.path("fs/raycontrol.slice/naive.service/memory.stat") || n != 12288 || err != nil {
+		t.Fatalf("its own: %q %d %v", f, n, err)
+	}
+	tr.write("fs/raycontrol.slice/naive.service/memory.stat", "anon 5\n")
+	if _, err := Sock(f); err == nil {
+		t.Fatal("no sock line read")
+	}
+	_, v1 := newTree(t, "4:memory:/naive\n")
+	if f := StatFile(v1); f != "" {
+		t.Fatalf("v1: %q", f)
+	}
+}
