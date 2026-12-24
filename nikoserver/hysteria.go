@@ -288,7 +288,7 @@ func runHysteriaMem(ctx context.Context, c *BackendConfig, conn *packetConn, log
 		SalamanderPassword:    salamander,
 		TLSConfig:             tlsConfig,
 		UDPTimeout:            udpIdle,
-		Handler:               &outbound{dial: dial, log: log, probe: c.Options.Probe, lim: lim},
+		Handler:               &outbound{dial: dial, log: log, probe: c.Options.Probe, lim: lim, stalls: mem.stalls},
 		MasqueradeHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "0")
 			w.WriteHeader(http.StatusNotFound)
@@ -318,6 +318,7 @@ func runHysteriaMem(ctx context.Context, c *BackendConfig, conn *packetConn, log
 	if err := service.Start(serveConn); err != nil {
 		return err
 	}
+	go mem.stalls.watch(ctx)
 	<-ctx.Done()
 	return service.Close()
 }
@@ -461,6 +462,9 @@ type outbound struct {
 	limOnce sync.Once
 	// idle is a UDP session's udpIdle; 0 is udpIdle (tests shorten it).
 	idle time.Duration
+	// stalls are the backend's TCP streams, reset when they stand still
+	// and the sockets' memory runs short (hystall.go); nil: not (tests).
+	stalls *hyStalls
 }
 
 func (o *outbound) limits() *hyLimits {
@@ -535,7 +539,13 @@ func (o *outbound) NewConnectionEx(ctx context.Context, conn net.Conn, _ M.Socks
 	// The user's bytes at the destination's side: read from it down,
 	// written to it up. The copy unwraps the counters (the half-close and
 	// the copy's fast paths stay) and adds each buffer once it is through.
-	out = bufio.NewInt64CounterConn(out, []*atomic.Int64{&t.down}, []*atomic.Int64{&t.up})
+	down, up := []*atomic.Int64{&t.down}, []*atomic.Int64{&t.up}
+	if o.stalls != nil {
+		flow, done := o.stalls.add(user, conn, out)
+		defer done()
+		down, up = append(down, &flow.down), append(up, &flow.up)
+	}
+	out = bufio.NewInt64CounterConn(out, down, up)
 	err = bufio.CopyConn(ctx, conn, out)
 	if onClose != nil {
 		onClose(err)

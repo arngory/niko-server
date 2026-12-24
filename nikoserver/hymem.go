@@ -105,6 +105,7 @@ func hyBudgetFor(l memlimit.Limits) int64 {
 type hyMem struct {
 	budget int64
 	log    *Logger
+	stalls *hyStalls // the TCP streams' socket memory, outside the budget
 
 	mu          sync.Mutex
 	grown       int64            // all connections'
@@ -138,7 +139,7 @@ type hyMem struct {
 }
 
 func newHyMem(budget int64, log *Logger) *hyMem {
-	return &hyMem{budget: budget, log: log, grownBy: map[string]int64{}, conns: map[<-chan struct{}]*hyMemConn{},
+	return &hyMem{budget: budget, log: log, stalls: newHyStalls(log, nil), grownBy: map[string]int64{}, conns: map[<-chan struct{}]*hyMemConn{},
 		reclaimedBy: map[string]time.Time{}, recvBy: map[string]int64{}, floorsBy: map[string]int64{}}
 }
 
@@ -147,6 +148,7 @@ func newHyMem(budget int64, log *Logger) *hyMem {
 func newHyMemFor(l memlimit.Limits, log *Logger) *hyMem {
 	m := newHyMem(hyBudgetFor(l), log)
 	m.floorsIn = l.Limit() > 0
+	m.stalls.marks = stallMarks(l)
 	return m
 }
 

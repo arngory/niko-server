@@ -487,6 +487,10 @@ type HysteriaTraffic struct {
 	// by it rayd tells a process started since its last round, whose
 	// refusals are all new, from one it reads for the first time.
 	Uptime int64 `json:"uptime"`
+	// Stalls (v0.19.8, Hysteria2) are the TCP streams reset for their
+	// sockets' memory (hystall.go); absent before the first and out of
+	// pressure.
+	Stalls *HyStallStats `json:"stalls,omitempty"`
 }
 
 // uptime is how long the process has run, in whole seconds.
@@ -507,6 +511,9 @@ func (u *hy2Users) trafficSnapshot() HysteriaTraffic {
 	u.mu.Unlock()
 	if u.limits != nil {
 		st.Limit = u.limits.Refused() // none: left out of the answer
+	}
+	if u.mem != nil {
+		st.Stalls = u.mem.stalls.stats()
 	}
 	return st
 }
