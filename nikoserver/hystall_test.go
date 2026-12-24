@@ -10,10 +10,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/arngory/niko-server/nikoserver/memlimit"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -90,7 +93,27 @@ func TestHy2StalledReset(t *testing.T) {
 			}
 		}
 	}()
-	time.Sleep(time.Second) // the sockets fill
+	// The windows and the sockets fill: until the two stand still.
+	still, last, since := time.Now().Add(30*time.Second), int64(-1), time.Now()
+	for time.Since(since) < 500*time.Millisecond {
+		if time.Now().After(still) {
+			t.Fatal("the stalled streams still move")
+		}
+		time.Sleep(20 * time.Millisecond)
+		var sum, full int64
+		mem.stalls.mu.Lock()
+		for f := range mem.stalls.flows {
+			// The moving download is far past what a stalled one gets.
+			if n := max(f.down.Load(), f.up.Load()); n > 1<<20 && n < 32<<20 {
+				sum += n
+				full++
+			}
+		}
+		mem.stalls.mu.Unlock()
+		if full != 2 || sum != last {
+			last, since = sum, time.Now()
+		}
+	}
 
 	start := time.Now()
 	near, over := []stallMark{{60, 100, 80}}, []stallMark{{100 << 20, 90 << 20, 1}}
@@ -140,7 +163,7 @@ func TestHy2StalledReset(t *testing.T) {
 	if left != 2 {
 		t.Fatalf("%d streams counted, want 2", left)
 	}
-	if l := out.String(); strings.Count(l, "2 TCP streams that stood still") != 1 || strings.Contains(l, "u5") || strings.Contains(l, "127.0.0.1") {
+	if l := out.String(); strings.Count(l, "2 TCP streams nobody read") != 1 || strings.Contains(l, "u5") || strings.Contains(l, "127.0.0.1") {
 		t.Fatalf("the log: %q", l)
 	}
 }
@@ -172,17 +195,17 @@ func TestStallWait(t *testing.T) {
 		for _, st := range c.steps {
 			f.downWait.look(at(st.s), st.held, st.moved)
 		}
-		if _, got := f.stalled(at(30), false); got != c.want {
+		if _, got := f.stalled(at(30), passStalled); got != c.want {
 			t.Errorf("%s: stalled %v, want %v", name, got, c.want)
 		}
-		if _, got := f.stalled(at(30), true); got != c.soon {
+		if _, got := f.stalled(at(30), passStill); got != c.soon {
 			t.Errorf("%s: still %v, want %v", name, got, c.soon)
 		}
 	}
 }
 
 // The user whose sockets hold the most gives first, the longest stalled of
-// theirs first, until enough is freed; a round has a bound.
+// theirs first, down to the level; a round has a bound.
 func TestPickStalled(t *testing.T) {
 	now := time.Unix(1000, 0)
 	flow := func(user string, ago time.Duration, held int64) *hyFlow {
@@ -192,28 +215,35 @@ func TestPickStalled(t *testing.T) {
 		}
 		return f
 	}
+	trickle := func(user string, ago time.Duration, held int64) *hyFlow {
+		f := flow(user, ago, held)
+		f.downWait.still = now
+		return f
+	}
 	a1, a2, a3 := flow("a", 40*time.Second, 10), flow("a", 60*time.Second, 10), flow("a", 50*time.Second, 10)
-	b1, c1 := flow("b", time.Hour, 15), flow("c", 0, 100) // c's moves
-	d1, d2 := flow("d", stallSoon, 50), flow("d", stallSoon-1, 50)
-	all := []*hyFlow{a1, a2, a3, b1, c1, d1, d2}
-	for _, c := range []struct {
-		want int64
-		out  []*hyFlow
+	b1, d1, d2 := flow("b", time.Hour, 15), flow("d", stallSoon, 25), flow("d", stallSoon-1, 25)
+	h1, h2, h3 := trickle("h", 20*time.Second, 500), trickle("h", stallSoon, 500), trickle("h", stallSoon-1, 500)
+	for name, c := range map[string]struct {
+		flows     []*hyFlow
+		want, off int64
+		out       []*hyFlow
 	}{
-		{0, nil},
-		{1, []*hyFlow{a2}},                       // a holds 30
-		{20, []*hyFlow{a2, a3}},                  // 20 yet, more than b's 15
-		{21, []*hyFlow{a2, a3, b1}},              // then b's 15 is more than a's 10
-		{45, []*hyFlow{a2, a3, b1, a1}},          // all of the grace, whoever holds more
-		{1 << 30, []*hyFlow{a2, a3, b1, a1, d1}}, // then the sooner, and no more
+		"nothing":                   {[]*hyFlow{a1, a2, a3, b1}, 0, 100, nil},
+		"the most first":            {[]*hyFlow{a1, a2, a3, b1}, 1, 100, []*hyFlow{a2}},
+		"to the level":              {[]*hyFlow{a1, a2, a3, b1}, 15, 100, []*hyFlow{a2, a3}},
+		"both over it":              {[]*hyFlow{a1, a2, a3, b1}, 25, 100, []*hyFlow{a2, a3, b1}},
+		"the grace, then the still": {[]*hyFlow{d1, d2, a1, a2, a3}, 60, 100, []*hyFlow{a2, a3, d1}},
+		// One whose streams trickle pays, not the others for them.
+		"a hoarder": {[]*hyFlow{h1, h2, h3, a1, a2, a3, b1}, 900, 600, []*hyFlow{h1, h2}},
+		// Another process holds the memory: who holds little keeps it.
+		"in vain":          {[]*hyFlow{a1, a2, a3, b1}, 5000, 16 * 15, []*hyFlow{a2, a3}},
+		"moves, all of it": {[]*hyFlow{flow("c", 0, 1000), b1}, 500, 500, nil},
 	} {
-		got := pickStalled(all, now, c.want)
-		if len(got) != len(c.out) {
-			t.Fatalf("want %d: %d streams, want %d", c.want, len(got), len(c.out))
-		}
-		for i := range got {
-			if got[i] != c.out[i] {
-				t.Errorf("want %d: stream %d is %s's %d", c.want, i, got[i].user, got[i].held)
+		got := pickStalled(c.flows, now, c.want, c.off)
+		if !slices.Equal(got, c.out) {
+			t.Errorf("%s: picked", name)
+			for _, f := range got {
+				t.Errorf("  %s's %d, since %v", f.user, f.held, now.Sub(f.downWait.since))
 			}
 		}
 	}
@@ -221,8 +251,128 @@ func TestPickStalled(t *testing.T) {
 	for range 3 * stallRound {
 		many = append(many, flow("a", time.Minute, 10))
 	}
-	if n := len(pickStalled(many, now, 1<<30)); n != stallRound {
+	if n := len(pickStalled(many, now, 1<<30, 0)); n != stallRound {
 		t.Errorf("a round of %d, want %d", n, stallRound)
+	}
+}
+
+func TestStallLevel(t *testing.T) {
+	for _, c := range []struct {
+		held             []int64
+		want, off, level int64
+	}{
+		{[]int64{30, 15}, 15, 1600, 15},
+		{[]int64{30, 15}, 25, 1600, 10},
+		{[]int64{100, 1, 1}, 50, 1600, 50},
+		{[]int64{30, 15}, 45, 1600, 100}, // all of it is not enough
+		{nil, 45, 1600, 100},
+	} {
+		held := map[string]int64{}
+		for i, n := range c.held {
+			held[strconv.Itoa(i)] = n
+		}
+		if got := stallLevel(held, c.want, c.off); got != c.level {
+			t.Errorf("%v less %d: level %d, want %d", c.held, c.want, got, c.level)
+		}
+	}
+}
+
+// An upload moves as its destination takes it, not as the socket does:
+// after the last write, and between two, the kernel sends what it queued.
+func TestStallUploadProgress(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	d, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	_ = d.(*net.TCPConn).SetReadBuffer(64 << 10)
+	s := newHyStalls(nil, nil)
+	f, done := s.add("u5", c, c)
+	defer done()
+	b := make([]byte, 32<<10)
+	for { // until the socket takes no more
+		_ = c.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+		n, err := c.Write(b)
+		f.up.Add(int64(n))
+		if err != nil {
+			break
+		}
+	}
+	_ = c.(*net.TCPConn).CloseWrite()
+	now, near := time.Now(), []stallMark{{60, 100, 80}}
+	s.look(now, near)
+	s.look(now.Add(stallSoon), near)
+	if _, ok := f.stalled(now.Add(stallSoon), passStill); !ok {
+		t.Fatalf("an upload nobody reads is not still: %+v", sockWaits(f.out))
+	}
+	// Reads some, and the kernel sends as much more.
+	if _, err := io.CopyN(io.Discard, d, 512<<10); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for from := f.upWait.last; ; time.Sleep(10 * time.Millisecond) {
+		s.look(now.Add(stallSoon), near)
+		if f.upWait.last > from {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("what the destination took did not count")
+		}
+	}
+	if _, ok := f.stalled(now.Add(stallSoon), passStill); ok {
+		t.Fatal("an upload its destination reads is still")
+	}
+}
+
+// The scanner runs on the marks it is given, until its context ends.
+func TestStallWatch(t *testing.T) {
+	looks := make(chan struct{}, 8)
+	s := newHyStalls(nil, func() []stallMark {
+		looks <- struct{}{}
+		return []stallMark{{100, 90, 80}}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() { s.watch(ctx); close(ended) }()
+	for range 2 {
+		select {
+		case <-looks:
+		case <-time.After(20 * time.Second):
+			t.Fatal("no look")
+		}
+	}
+	cancel()
+	<-ended
+	if !s.pressure.Load() {
+		t.Error("no pressure at the mark")
+	}
+	if newHyMemFor(memlimit.Limits{MemTotal: 1 << 30}, nil).stalls.marks == nil {
+		t.Error("a backend without marks")
+	}
+}
+
+func TestUnitMarks(t *testing.T) {
+	const mib = 1 << 20
+	got := unitMarks(40*mib, 90*mib, 2*mib, 80*mib, 20*mib, 100*mib)
+	want := []stallMark{
+		{62 * mib, 80 * mib / 100 * 85, 80 * mib / 100 * 80},
+		{102 * mib, 100 * mib / 100 * 95, 100 * mib / 100 * 90}, // the goal within the limit
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%+v, want %+v", got, want)
+	}
+	if got := unitMarks(40*mib, 90*mib, 2*mib, 0, 20*mib, 100*mib)[0]; got.on != 0 {
+		t.Errorf("no Go limit: %+v, want no mark", got)
 	}
 }
 

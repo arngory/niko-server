@@ -39,13 +39,17 @@ import (
 // (raycontrol docs/spec/memory-v1.md §2.1).
 //
 // So once a second (watch) the streams are looked at. From half of a mark
-// on (marks) each socket is asked what it holds; a stream is stalled when
-// at every look for stallGrace it held stallHeld or more and less than
-// stallMoved went through since it began to. At the mark the stalled are
-// reset, until what they held brings the memory under the mark's second
-// value: of the user whose sockets hold the most first, that user's longest
-// stalled first, stallRound a look at most; and when those are not enough,
-// the ones of which nothing went through for stallSoon. An idle stream is
+// on (marks) each socket is asked what it holds and what its destination
+// took. A stream waits while at every look its socket holds stallHeld or
+// more and less than stallMoved went through since it began to. At a mark
+// streams are reset until what they held brings the memory under the
+// mark's second value, stallRound a look at most, of the users whose
+// sockets hold more than the level at which that would be reached
+// (stallLevel), the one who holds the most first: those that waited for
+// stallGrace, the longest first; then those of which nothing went through
+// for stallSoon; then those that waited for stallSoon and trickle. A user
+// under the level loses nothing, however long a stream of theirs stands
+// still: no one makes the others pay for what they hold. An idle stream is
 // never reset: nothing waits in its socket. The client sees a reset, not
 // the end of a file cut short, and asks for the rest again.
 const (
@@ -60,9 +64,10 @@ const (
 	// streams gave back lets the others of it move once more, 400 paused
 	// downloads on 512 MiB in waves of the grace each.
 	stallSoon = 10 * time.Second
-	stallHeld = 32 << 10
-	// stallMoved: less in stallGrace is no reader but one that keeps the
-	// memory (8.7 KB/s).
+	// stallHeld: what 1024 streams of a user (hylimits.go) may hold unseen,
+	// 8 MiB, is well under the least mark.
+	stallHeld = 8 << 10
+	// stallMoved: 8.7 KB/s over stallGrace, 26 over stallSoon.
 	stallMoved = 256 << 10
 	stallRound = 64
 	stallWarn  = time.Minute
@@ -77,7 +82,8 @@ type hyFlow struct {
 	user string
 	out  syscall.RawConn
 	cut  func() // resets both ends
-	// down and up are the bytes through, by the copy's counters.
+	// down and up are the bytes through, by the copy's counters: down's to
+	// the client, up's into the socket.
 	down, up atomic.Int64
 
 	// The scanner's own.
@@ -208,7 +214,7 @@ func (s *hyStalls) look(now time.Time, marks []stallMark) {
 		s.on = make([]bool, len(marks))
 	}
 	var near, pressure bool
-	var want int64
+	var want, off int64
 	for i, m := range marks {
 		if m.on <= 0 {
 			s.on[i] = false
@@ -218,7 +224,9 @@ func (s *hyStalls) look(now time.Time, marks []stallMark) {
 		s.on[i] = m.used >= m.on || s.on[i] && m.used > m.off
 		if s.on[i] {
 			pressure = true
-			want = max(want, m.used-m.off)
+			if w := m.used - m.off; w > want {
+				want, off = w, m.off
+			}
 		}
 	}
 	s.pressure.Store(pressure)
@@ -234,13 +242,16 @@ func (s *hyStalls) look(now time.Time, marks []stallMark) {
 	}
 	s.mu.Unlock()
 	for _, f := range s.list {
-		down, up, all := sockWaits(f.out)
-		f.held = all
-		f.downWait.look(now, down, f.down.Load())
-		f.upWait.look(now, up, f.up.Load())
+		m := sockWaits(f.out)
+		f.held = m.all
+		f.downWait.look(now, m.in, f.down.Load())
+		// What the destination took, not what the socket did: the kernel
+		// drains up to 4 MiB to a slow one while the copy waits, or after
+		// the client's end.
+		f.upWait.look(now, m.out, f.up.Load()-m.unacked)
 	}
 	if pressure {
-		for _, f := range pickStalled(s.list, now, want) {
+		for _, f := range pickStalled(s.list, now, want, off) {
 			f.cut()
 			s.evicted.Add(1)
 		}
@@ -249,13 +260,24 @@ func (s *hyStalls) look(now time.Time, marks []stallMark) {
 	s.warn(now)
 }
 
-// stalled is since when the stream is, for stallGrace or longer; with soon,
-// since when nothing went through, for stallSoon or longer.
-func (f *hyFlow) stalled(now time.Time, soon bool) (since time.Time, ok bool) {
+// The passes of pickStalled over the streams, in their order.
+const (
+	passStalled = iota // waits for stallGrace
+	passStill          // nothing went through for stallSoon
+	passTrickle        // waits for stallSoon
+	passes
+)
+
+// stalled is since when the stream is what the pass takes, and whether it
+// is.
+func (f *hyFlow) stalled(now time.Time, pass int) (since time.Time, ok bool) {
 	for _, w := range []stallWait{f.downWait, f.upWait} {
-		at, grace := w.since, stallGrace
-		if soon {
-			at, grace = w.still, stallSoon
+		at, grace := w.since, stallSoon
+		switch pass {
+		case passStalled:
+			grace = stallGrace
+		case passStill:
+			at = w.still
 		}
 		if !w.since.IsZero() && now.Sub(at) >= grace && (!ok || at.Before(since)) {
 			since, ok = at, true
@@ -264,25 +286,53 @@ func (f *hyFlow) stalled(now time.Time, soon bool) (since time.Time, ok bool) {
 	return since, ok
 }
 
-// pickStalled are the streams to reset to free want bytes: each time the
-// longest stalled of the user whose sockets, the moving ones too, hold the
-// most then; those stalled for stallGrace, and then those still for
-// stallSoon.
-func pickStalled(flows []*hyFlow, now time.Time, want int64) []*hyFlow {
+// stallLevel is how much each user's sockets may hold for all of them to
+// hold want less: who holds more gives down to it. When all of it is not
+// enough (another process holds the memory) it is a sixteenth of off, the
+// mark's second value: resetting everyone's streams would be in vain.
+func stallLevel(held map[string]int64, want, off int64) int64 {
+	sizes := make([]int64, 0, len(held))
+	var left int64
+	for _, n := range held {
+		sizes = append(sizes, n)
+		left += n
+	}
+	if left -= want; left <= 0 {
+		return off / 16
+	}
+	slices.Sort(sizes)
+	for i, n := range sizes {
+		share := left / int64(len(sizes)-i)
+		if n > share {
+			return share
+		}
+		left -= n
+	}
+	return math.MaxInt64 // want is 0
+}
+
+// pickStalled are the streams to reset to free want bytes and come to off:
+// each time the longest stalled, by the pass, of the user whose sockets,
+// the moving ones too, hold the most then, while over the level.
+func pickStalled(flows []*hyFlow, now time.Time, want, off int64) []*hyFlow {
 	held := map[string]int64{}
 	for _, f := range flows {
 		held[f.user] += f.held
 	}
+	level := stallLevel(held, want, off)
 	var out []*hyFlow
 	picked := map[*hyFlow]bool{}
-	for _, soon := range []bool{false, true} {
+	for pass := range passes {
 		type stalled struct {
 			f     *hyFlow
 			since time.Time
 		}
 		byUser := map[string][]stalled{}
 		for _, f := range flows {
-			if since, ok := f.stalled(now, soon); ok && !picked[f] {
+			if held[f.user] <= level || picked[f] {
+				continue
+			}
+			if since, ok := f.stalled(now, pass); ok {
 				byUser[f.user] = append(byUser[f.user], stalled{f, since})
 			}
 		}
@@ -303,7 +353,7 @@ func pickStalled(flows []*hyFlow, now time.Time, want int64) []*hyFlow {
 			out, picked[f] = append(out, f), true
 			want -= f.held
 			held[most] -= f.held
-			if byUser[most] = byUser[most][1:]; len(byUser[most]) == 0 {
+			if byUser[most] = byUser[most][1:]; len(byUser[most]) == 0 || held[most] <= level {
 				delete(byUser, most)
 			}
 		}
@@ -319,28 +369,37 @@ func (s *hyStalls) warn(now time.Time) {
 		return
 	}
 	if s.log != nil {
-		s.log.Warnf("memory: %d TCP streams that stood still reset to free socket memory", n-s.warned)
+		s.log.Warnf("memory: %d TCP streams nobody read reset to free socket memory", n-s.warned)
 	}
 	s.warned, s.warnAt = n, now
 }
 
-// sockWaits is what the kernel holds for a TCP socket (SO_MEMINFO):
-// received and unread, queued to send, and all of it with what it
-// allocated ahead. Zeros for one closed.
-func sockWaits(c syscall.RawConn) (in, out, all int64) {
+// sockMem is what the kernel holds for a TCP socket: received and unread,
+// queued to send, and all of it with what it allocated ahead; and the
+// bytes, not their memory, that the peer has not acknowledged.
+type sockMem struct{ in, out, all, unacked int64 }
+
+// sockWaits reads a socket's (SO_MEMINFO, SIOCOUTQ). Zeros for one closed.
+func sockWaits(c syscall.RawConn) (s sockMem) {
 	var m [unix.SK_MEMINFO_VARS]uint32
 	n := uint32(unsafe.Sizeof(m))
 	var errno syscall.Errno
+	var unacked int
 	// x/sys has no getsockopt of SO_MEMINFO's array.
 	if err := c.Control(func(fd uintptr) {
 		_, _, errno = unix.Syscall6(unix.SYS_GETSOCKOPT, fd, unix.SOL_SOCKET, unix.SO_MEMINFO,
 			uintptr(unsafe.Pointer(&m[0])), uintptr(unsafe.Pointer(&n)), 0)
+		if m[unix.SK_MEMINFO_WMEM_QUEUED] > 0 {
+			unacked, _ = unix.IoctlGetInt(int(fd), unix.SIOCOUTQ)
+		}
 	}); err != nil || errno != 0 {
-		return 0, 0, 0
+		return sockMem{}
 	}
-	in = int64(m[unix.SK_MEMINFO_RMEM_ALLOC]) + int64(m[unix.SK_MEMINFO_BACKLOG])
-	out = int64(m[unix.SK_MEMINFO_WMEM_QUEUED])
-	return in, out, in + out + int64(m[unix.SK_MEMINFO_FWD_ALLOC])
+	s.in = int64(m[unix.SK_MEMINFO_RMEM_ALLOC]) + int64(m[unix.SK_MEMINFO_BACKLOG])
+	s.out = int64(m[unix.SK_MEMINFO_WMEM_QUEUED])
+	s.all = s.in + s.out + int64(m[unix.SK_MEMINFO_FWD_ALLOC])
+	s.unacked = int64(unacked)
+	return s
 }
 
 // Where the host's TCP memory is read: its use and the kernel's bounds,
@@ -352,22 +411,20 @@ const (
 )
 
 // stallMarks are the marks of a process of memory l: the host's TCP
-// memory, and in a cgroup with a limit the two raycontrol's naive has
-// (memory-v1 §5).
+// memory, and in a cgroup (v2) with a limit the unit's (unitMarks).
 func stallMarks(l memlimit.Limits) func() []stallMark {
 	stat := memlimit.StatFile(memlimit.System)
 	throttle := l.Base()
 	samples := []metrics.Sample{{Name: "/gc/heap/live:bytes"}, {Name: "/gc/heap/goal:bytes"},
 		{Name: "/memory/classes/heap/stacks:bytes"}, {Name: "/gc/gomemlimit:bytes"}}
 	return func() []stallMark {
-		marks := make([]stallMark, 3)
-		marks[0] = tcpMark(sockstatFile, tcpMemFile, int64(os.Getpagesize()))
+		tcp := tcpMark(sockstatFile, tcpMemFile, int64(os.Getpagesize()))
 		if throttle <= 0 || stat == "" {
-			return marks
+			return []stallMark{tcp, {}, {}}
 		}
 		sock, err := memlimit.Sock(stat)
 		if err != nil {
-			return marks
+			return []stallMark{tcp, {}, {}}
 		}
 		metrics.Read(samples)
 		v := func(i int) int64 {
@@ -376,10 +433,20 @@ func stallMarks(l memlimit.Limits) func() []stallMark {
 			}
 			return int64(min(samples[i].Value.Uint64(), math.MaxInt64/4))
 		}
-		live, goal, stacks, limit := v(0), v(1), v(2), v(3)
-		marks[1] = stallMark{live + stacks + sock, limit / 100 * 85, limit / 100 * 70}
-		marks[2] = stallMark{min(goal, limit) + stacks + sock, throttle / 100 * 95, throttle / 100 * 85}
-		return marks
+		return append([]stallMark{tcp}, unitMarks(v(0), v(1), v(2), v(3), sock, throttle)...)
+	}
+}
+
+// unitMarks are the two marks raycontrol's naive starts at (memory-v1 §5):
+// the live heap, the stacks and the sockets at 85 % of the Go memory
+// limit, and the heap's goal, within the limit, with both at 95 % of
+// where the kernel throttles the unit. Off 5 % lower and not at naive's
+// second marks: a heap that fills the most of it would never let the
+// sockets reach those, and every stalled stream would go.
+func unitMarks(live, goal, stacks, limit, sock, throttle int64) []stallMark {
+	return []stallMark{
+		{live + stacks + sock, limit / 100 * 85, limit / 100 * 80},
+		{min(goal, limit) + stacks + sock, throttle / 100 * 95, throttle / 100 * 90},
 	}
 }
 
