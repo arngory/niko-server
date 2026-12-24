@@ -525,6 +525,7 @@ func (o *outbound) NewConnectionEx(ctx context.Context, conn net.Conn, _ M.Socks
 		_ = N.CloseOnHandshakeFailure(conn, onClose, errors.New(reason))
 		return
 	}
+	out = lingerDest(out, destLinger)
 	// The answer goes now, not with the destination's first bytes: a
 	// client may wait for it before it sends (an honest connect), and with
 	// a destination that speaks second both would wait for ever.
