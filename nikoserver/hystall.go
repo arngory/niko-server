@@ -70,7 +70,9 @@ const (
 	// stallMoved: 8.7 KB/s over stallGrace, 26 over stallSoon.
 	stallMoved = 256 << 10
 	stallRound = 64
-	stallWarn  = time.Minute
+	// stallShares: the least users the level's floor counts on.
+	stallShares = 8
+	stallWarn   = time.Minute
 )
 
 // stallMark is a memory that must stay low: evictions begin with used at
@@ -175,7 +177,7 @@ func (s *hyStalls) add(user string, conn, out net.Conn) (f *hyFlow, done func())
 			st.CancelWrite(squic.StreamErrorCode(http3.ErrCodeInternalError))
 			st.CancelRead(squic.StreamErrorCode(http3.ErrCodeInternalError))
 		}
-		if t, ok := out.(*net.TCPConn); ok {
+		if t, ok := out.(interface{ SetLinger(sec int) error }); ok {
 			_ = t.SetLinger(0) // what waits to be sent goes too
 		}
 		_ = out.Close()
@@ -287,10 +289,13 @@ func (f *hyFlow) stalled(now time.Time, pass int) (since time.Time, ok bool) {
 }
 
 // stallLevel is how much each user's sockets may hold for all of them to
-// hold want less: who holds more gives down to it. When all of it is not
-// enough (another process holds the memory) it is a sixteenth of off, the
-// mark's second value: resetting everyone's streams would be in vain.
+// hold want less: who holds more gives down to it. It is never under a
+// user's share of half of off, the mark's second value, over stallShares
+// users at least: with all of them under that the streams hold less than
+// half of off, another process the rest, and resetting them would be in
+// vain.
 func stallLevel(held map[string]int64, want, off int64) int64 {
+	floor := off / 2 / int64(max(len(held), stallShares))
 	sizes := make([]int64, 0, len(held))
 	var left int64
 	for _, n := range held {
@@ -298,13 +303,13 @@ func stallLevel(held map[string]int64, want, off int64) int64 {
 		left += n
 	}
 	if left -= want; left <= 0 {
-		return off / 16
+		return floor
 	}
 	slices.Sort(sizes)
 	for i, n := range sizes {
 		share := left / int64(len(sizes)-i)
 		if n > share {
-			return share
+			return max(share, floor)
 		}
 		left -= n
 	}
@@ -378,6 +383,36 @@ func (s *hyStalls) warn(now time.Time) {
 // queued to send, and all of it with what it allocated ahead; and the
 // bytes, not their memory, that the peer has not acknowledged.
 type sockMem struct{ in, out, all, unacked int64 }
+
+// destLinger is how long a destination may take none of what it was sent
+// before its stream ended.
+const destLinger = 30 * time.Second
+
+// destConn is a stream's destination. Closed, the kernel goes on sending
+// what is queued to it, up to 4 MiB; one that takes none of it for
+// linger loses it: it would hold the host's TCP memory for minutes
+// with no stream left to reset for it.
+type destConn struct {
+	*net.TCPConn
+	linger time.Duration
+}
+
+func (c destConn) Close() error {
+	if rc, err := c.SyscallConn(); err == nil {
+		_ = rc.Control(func(fd uintptr) {
+			_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT, int(c.linger/time.Millisecond))
+		})
+	}
+	return c.TCPConn.Close()
+}
+
+// lingerDest is out, with the bound on what its close leaves queued.
+func lingerDest(out net.Conn, linger time.Duration) net.Conn {
+	if t, ok := out.(*net.TCPConn); ok {
+		return destConn{t, linger}
+	}
+	return out
+}
 
 // sockWaits reads a socket's (SO_MEMINFO, SIOCOUTQ). Zeros for one closed.
 func sockWaits(c syscall.RawConn) (s sockMem) {

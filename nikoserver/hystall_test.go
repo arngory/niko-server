@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -261,11 +262,15 @@ func TestStallLevel(t *testing.T) {
 		held             []int64
 		want, off, level int64
 	}{
-		{[]int64{30, 15}, 15, 1600, 15},
-		{[]int64{30, 15}, 25, 1600, 10},
-		{[]int64{100, 1, 1}, 50, 1600, 50},
+		{[]int64{30, 15}, 15, 160, 15},
+		{[]int64{30, 15}, 25, 160, 10},
+		{[]int64{100, 1, 1}, 50, 160, 50},
+		{[]int64{30, 15}, 44, 1600, 100}, // nor nearly
 		{[]int64{30, 15}, 45, 1600, 100}, // all of it is not enough
 		{nil, 45, 1600, 100},
+		// Many with little each, but the streams' all the same: each gives.
+		{slices.Repeat([]int64{10}, 100), 500, 600, 5},
+		{slices.Repeat([]int64{10}, 100), 990, 600, 3},
 	} {
 		held := map[string]int64{}
 		for i, n := range c.held {
@@ -392,6 +397,51 @@ func TestStallPressure(t *testing.T) {
 	s.look(time.Now(), []stallMark{{}, {}})
 	if s.pressure.Load() {
 		t.Error("pressure without a mark")
+	}
+}
+
+// What an ended stream left queued to a destination that takes none of it
+// does not hold the host's memory for long.
+func TestDestLinger(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	d, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	_ = c.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err := c.Write(make([]byte, 32<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the destination took it all: %v", err)
+	}
+	pair := fmt.Sprintf(":%04X 0100007F:%04X ", c.LocalAddr().(*net.TCPAddr).Port, ln.Addr().(*net.TCPAddr).Port)
+	queued := func() bool {
+		b, err := os.ReadFile("/proc/self/net/tcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(b), pair)
+	}
+	out := lingerDest(c, 300*time.Millisecond)
+	if !queued() {
+		t.Fatal("the socket is not in /proc/net/tcp")
+	}
+	_ = out.Close()
+	if !queued() {
+		t.Fatal("what was queued went at once")
+	}
+	for end := time.Now().Add(10 * time.Second); queued(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("what was queued stays")
+		}
 	}
 }
 
